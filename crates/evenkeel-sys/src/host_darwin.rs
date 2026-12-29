@@ -237,13 +237,7 @@ fn vm_parts() -> io::Result<VmParts> {
 }
 
 fn parts(v: &VmStatistics64Rev1) -> io::Result<VmParts> {
-    // SAFETY: _SC_PAGESIZE is a valid sysconf selector. libSystem knows the page size
-    // even in a sandbox that denies access to vm.pagesize.
-    let bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    if bytes < 1024 {
-        return Err(invalid("sysconf _SC_PAGESIZE"));
-    }
-    let page_kib = (bytes as u64) >> 10;
+    let page_kib = crate::host::page_kib()?;
     let kib = |pages: u32| u64::from(pages).saturating_mul(page_kib);
     Ok(VmParts {
         wired_kib: kib(v.wire_count),

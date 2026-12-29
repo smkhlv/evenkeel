@@ -15,6 +15,7 @@ pub mod memsample;
 pub mod needs;
 pub mod replay;
 pub mod runstats;
+pub mod slow;
 pub mod spare;
 pub mod spec;
 pub mod state;

@@ -7,6 +7,7 @@ mod cli;
 mod cmd;
 mod exit;
 mod notify;
+mod slow;
 mod support;
 mod text;
 

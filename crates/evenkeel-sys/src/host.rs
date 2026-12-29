@@ -3,6 +3,17 @@ pub use crate::host_darwin::*;
 #[cfg(target_os = "linux")]
 pub use crate::host_linux::*;
 
+/// The size of a page of memory, in KiB.
+pub fn page_kib() -> std::io::Result<u64> {
+    // SAFETY: _SC_PAGESIZE is a valid sysconf selector. On macOS libSystem knows the page size even
+    // in a sandbox that denies access to vm.pagesize.
+    let bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    match u64::try_from(bytes) {
+        Ok(bytes) if bytes >= 1024 => Ok(bytes >> 10),
+        _ => Err(std::io::Error::other("sysconf _SC_PAGESIZE")),
+    }
+}
+
 /// The local time of day of the wall-clock second `s` since the epoch, as its hour, minute and
 /// second, in the zone `TZ` names or the system's own; `None` when the system cannot convert it.
 pub fn local_time_of_day(s: i64) -> Option<(i64, i64, i64)> {

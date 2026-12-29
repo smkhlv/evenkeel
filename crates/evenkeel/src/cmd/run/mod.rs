@@ -200,7 +200,8 @@ fn kept(
 /// `asked` with `opts` after `stops` memory stops, releases the grant and records the attempt in
 /// `rec`, and returns how the command ended. A release that finds the hold's name no longer names
 /// its file has written nothing into the state directory as it now exists, and neither does the
-/// run, not even its run-log line; the release's other failures leave its hold to reconciliation.
+/// run, not even its run-log line; the release's other failures leave its hold to reconciliation. A
+/// slow run then says why.
 pub(super) fn run_granted(
     io: &mut Io,
     launch: &mut Launch<'_>,
@@ -257,7 +258,9 @@ pub(super) fn run_granted(
         outside: None,
         log: true,
     };
-    rec.ended(io, &e, of);
+    if let Some(r) = rec.ended(io, &e, of) {
+        crate::slow::tell(io, engine.store(), &r);
+    }
     e
 }
 

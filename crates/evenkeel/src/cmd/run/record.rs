@@ -351,11 +351,12 @@ impl<'s> Record<'s> {
 
     /// Appends the run-log line of the attempt that ended as `e`, of `of`, and says on `io` what
     /// kept it from the log; then writes its `ended`, or `not_started`. A command a signal kept
-    /// from starting has no line.
-    pub fn ended(&mut self, io: &mut Io, e: &Ended, of: Of<'_>) {
+    /// from starting has no line. Returns the record of a command that ran.
+    pub fn ended(&mut self, io: &mut Io, e: &Ended, of: Of<'_>) -> Option<RunRecord> {
         if let (None, ExitStatus::ChildSignal(sig)) = (e.started, e.status) {
             let f = Fields::default().with("reason", signal_name(sig));
-            return self.emit(Event::NotStarted, &f);
+            self.emit(Event::NotStarted, &f);
+            return None;
         }
         let m = e.measured.as_ref();
         let usage = e.started.and_then(|s| s.1);
@@ -389,7 +390,8 @@ impl<'s> Record<'s> {
         }
         if e.started.is_none() {
             let f = Fields::default().with("reason", "exec");
-            return self.emit(Event::NotStarted, &f);
+            self.emit(Event::NotStarted, &f);
+            return None;
         }
         rec.fail_open.clear();
         let mut f = Fields::default().with("record", line(&rec));
@@ -418,6 +420,7 @@ impl<'s> Record<'s> {
             f = f.with("tree_cpu_s", secs(ns));
         }
         self.emit(Event::Ended, &f);
+        Some(rec)
     }
 }
 

@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use evenkeel_core::config::{self, Paths};
 use evenkeel_core::runstats;
+use evenkeel_core::slow::{Cause, Runs, Slow};
 use evenkeel_core::spec::{Label, MAX_STOPS, Mib, WallNs, format_mib};
 use evenkeel_core::store::runlog::RunRecord;
 use serde::{Serialize, Serializer};
@@ -12,6 +13,7 @@ use serde::{Serialize, Serializer};
 use super::stats::{json, lossy, read_run_log};
 use crate::cli::ReportOpts;
 use crate::exit::{ExitStatus, Io};
+use crate::slow::machine;
 use crate::support::{problem, said};
 use crate::text::{count, duration_text, label_text, plural, utc};
 
@@ -43,6 +45,7 @@ pub struct Report {
     pub labels: usize,
     pub waits: Waits,
     pub stops: Stops,
+    pub slow: SlowRuns,
     pub heaviest: Vec<Heavy>,
 }
 
@@ -66,6 +69,53 @@ pub struct Stops {
     pub stopped_attempts: usize,
     pub lost_s: f64,
     pub gave_up_runs: usize,
+}
+
+/// The runs that took far longer than runs like them, the time they took over the usual, and how
+/// many show each cause; one can show several.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SlowRuns {
+    pub runs: usize,
+    pub over_s: f64,
+    pub more_work: usize,
+    pub heavy_runs: usize,
+    pub other_work: usize,
+    pub memory_short: usize,
+    pub unexplained: usize,
+}
+
+impl SlowRuns {
+    fn add(&mut self, s: &Slow) {
+        self.runs += 1;
+        self.over_s += s.ran_s - s.usual_s;
+        self.unexplained += usize::from(s.causes.is_empty());
+        for c in &s.causes {
+            *match c {
+                Cause::MoreWork(_) => &mut self.more_work,
+                Cause::HeavyRuns(_) => &mut self.heavy_runs,
+                Cause::OtherWork(_) => &mut self.other_work,
+                Cause::MemoryShort(_) => &mut self.memory_short,
+            } += 1;
+        }
+    }
+
+    /// `3 took 1h02m03s more than usual: 2 beside more heavy runs, 1 unexplained`.
+    fn text(&self) -> String {
+        if self.runs == 0 {
+            return "none".into();
+        }
+        let each = [
+            (self.heavy_runs, "beside more heavy runs"),
+            (self.other_work, "beside other work"),
+            (self.memory_short, "short of memory"),
+            (self.more_work, "with more to do"),
+            (self.unexplained, "unexplained"),
+        ];
+        let each = each.iter().filter(|(n, _)| *n > 0);
+        let each: Vec<String> = each.map(|(n, what)| format!("{n} {what}")).collect();
+        let (n, over) = (count(self.runs, "run"), secs(self.over_s));
+        format!("{n} took {over} more than usual: {}", each.join(", "))
+    }
 }
 
 /// One label in the window. The peak, `ran_s` and `waited_s` cover every attempt, stopped ones
@@ -136,7 +186,11 @@ pub fn build(all: &[RunRecord], skipped: usize, now: i64, days: u32) -> Report {
         ..Report::default()
     };
     let (mut by_label, mut waited) = (BTreeMap::new(), Vec::new());
+    let past = Runs::new(&valid, Vec::new(), machine());
     for r in valid.iter().filter(|r| r.time_ns.0 >= since_ns) {
+        if let Some(s) = past.why(r).filter(|_| r.stops == 0) {
+            rep.slow.add(&s);
+        }
         let is_run = r.stops == 0 || r.stops == MAX_STOPS;
         rep.attempts += 1;
         rep.runs += usize::from(is_run);
@@ -251,6 +305,7 @@ fn human(rep: &Report) -> String {
             let gave_up = count(st.gave_up_runs, "run");
             lines.push(("gave up", format!("{gave_up}, after {MAX_STOPS} stops")));
         }
+        lines.push(("slow", rep.slow.text()));
     }
     let line = |(key, text): &(&str, String)| format!("{key:<12}  {text}\n");
     let mut b: String = lines.iter().map(line).collect();
