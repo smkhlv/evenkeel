@@ -19,7 +19,7 @@ commands=(
   'watch:switch the watchdog between observe and enforce on this machine'
   'memory:set how much memory admission keeps free on this machine'
   'mode:switch this machine between deciding and only recording'
-  'setup:print, or with --apply run, what installs the hook for the agents found'
+  'setup:say how coding agents get to know evenkeel, or with --apply install its plugin'
   'hook:put heavy commands into the queue for the hook of a coding agent'
   'mcp:answer the questions of a coding agent over the Model Context Protocol'
   'doctor:check the state directory and the configuration'

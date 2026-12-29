@@ -191,7 +191,7 @@ usage: evenkeel <command> [arguments]
 
 commands:
   run      run a command inside the budget
-  setup    print, and with --apply run, what installs the hook for the coding agents found
+  setup    say how coding agents get to know evenkeel, and with --apply install its plugin
   hook     put heavy commands into the queue for the hook of a coding agent
   mcp      answer a coding agent's questions over the Model Context Protocol
   status   show the budget, its holders and its queue
@@ -327,11 +327,13 @@ Checks the state directory and the configuration, then reports the coding agents
 
 const SETUP_USAGE: &str = "usage: evenkeel setup [--apply]
 
-Prints the commands that install evenkeel's hook for the coding agents on PATH (claude, codex),
-then the lines any other agent adds to the instructions file it reads.
+Says how the coding agents of this machine get to know evenkeel, and changes nothing: where
+the plugin for Claude Code would go and which commands install it, a paragraph for the
+instructions file of any other agent, and the command of the MCP server.
 
-  --apply  run those commands, one at a time, stopping at the first that fails; then run
-           doctor";
+  --apply  write the plugin (a hook, the MCP server, three skills), which this program
+           carries, run the two commands that install it, and then doctor. It may be
+           repeated, as after an update";
 
 const HOOK_USAGE: &str = "usage: evenkeel hook [--try COMMAND]
 
