@@ -149,11 +149,17 @@ fn a_line_does_the_same_through_the_queue() {
 #[test]
 fn the_hook_answers_on_stdout() {
     let t = Tools::new("json");
-    let ask = |input: &str| {
+    // `HOME` does not lead to the state directory, so without one of its own the test would read, and
+    // set, the mode of the machine it runs on.
+    let evenkeel = |args: &[&str]| {
         let mut cmd = Command::new(BIN);
-        cmd.arg("hook").env_clear().stdin(Stdio::piped());
+        cmd.args(args).env_clear().stdin(Stdio::piped());
         cmd.env("PATH", t.path()).env("HOME", &t.0);
-        let mut child = cmd
+        cmd.env("EVENKEEL_STATE_DIR", t.0.join("state"));
+        cmd
+    };
+    let ask = |input: &str| {
+        let mut child = evenkeel(&["hook"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -177,6 +183,16 @@ fn the_hook_answers_on_stdout() {
         got,
         serde_json::from_str::<serde_json::Value>(want).unwrap()
     );
+    // Where evenkeel only records, nothing waits for a turn, and the agent's own time limit stays.
+    let mode = |to: &str| {
+        let out = evenkeel(&["mode", to]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let decides = ask(input);
+    mode("shadow");
+    assert_eq!(ask(input), decides.replace(r#","timeout":600000"#, ""));
+    mode("decide");
+    assert_eq!(ask(input), decides);
     for other in [
         "",
         "{",

@@ -71,7 +71,8 @@ Three things are different for a command that the hook has changed:
 
 - **Its time limit is the longest that Claude Code allows,** 10 minutes unless you changed that, whatever limit the
   agent chose. The wait for a turn counts towards it, and a command must not be ended because it waited. So one
-  that hangs in the foreground is ended later than the agent meant.
+  that hangs in the foreground is ended later than the agent meant. Under `evenkeel mode shadow` nothing waits, and the
+  agent's own limit stays.
 - **An alias or a function of your shell is not used.** evenkeel starts the program of that name. If your
   `cargo` is an alias with options, put them into Cargo's own configuration.
 - **`$!` is the pid of evenkeel** when the command was started with `&`. `kill` reaches the command through it;

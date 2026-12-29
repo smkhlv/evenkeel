@@ -14,6 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use evenkeel_core::config;
+use evenkeel_core::engine::Engine;
 use serde_json::{Value, json};
 
 use crate::exit::{ExitStatus, Io};
@@ -57,12 +58,23 @@ pub fn run(line: Option<&str>, io: &mut Io) -> ExitStatus {
     if let Some(line) = line {
         return said(io, hook.rewrite(line).as_deref().unwrap_or(line));
     }
-    let most = std::env::var("BASH_MAX_TIMEOUT_MS").ok();
-    let most = most.and_then(|ms| ms.parse().ok()).unwrap_or(MOST_MS);
-    match hook.answer(&input, most) {
+    let most = || {
+        let most = std::env::var("BASH_MAX_TIMEOUT_MS").ok();
+        let most = most.and_then(|ms| ms.parse().ok()).unwrap_or(MOST_MS);
+        (!only_records()).then_some(most)
+    };
+    match hook.answer(&input, &most) {
         Some(answer) => said(io, &answer.to_string()),
         None => ExitStatus::Ok,
     }
+}
+
+/// Whether evenkeel only records on this machine, so that no command waits for its turn.
+fn only_records() -> bool {
+    let engine = Engine::open_read_only().ok().flatten();
+    engine
+        .and_then(|e| e.config().ok())
+        .is_some_and(|c| c.shadow)
 }
 
 /// The folders programs are found in.
@@ -122,9 +134,10 @@ fn runs(file: &Path) -> bool {
 impl Hook<'_> {
     /// What to tell the agent about `input`, which its hook read before a tool's use; `None` says
     /// nothing, and the command runs as it is. The changed input is the whole of it, since it
-    /// replaces the agent's, with room for the wait in the time limit of a command that the agent
-    /// waits for.
-    fn answer(&self, input: &Value, most_ms: u64) -> Option<Value> {
+    /// replaces the agent's. A command that the agent waits for gets the time limit `most`, in
+    /// milliseconds, so that there is room for its turn to come; `None` where nothing waits, and
+    /// the limit stays the agent's.
+    fn answer(&self, input: &Value, most: &dyn Fn() -> Option<u64>) -> Option<Value> {
         if input.get("tool_name")?.as_str()? != "Bash" {
             return None;
         }
@@ -132,8 +145,9 @@ impl Hook<'_> {
         let line = self.rewrite(tool.get("command")?.as_str()?)?;
         tool.insert("command".into(), line.into());
         let waits = tool.get("run_in_background") != Some(&Value::Bool(true));
-        if waits && tool.get("timeout").and_then(Value::as_u64) < Some(most_ms) {
-            tool.insert("timeout".into(), most_ms.into());
+        let limit = tool.get("timeout").and_then(Value::as_u64);
+        if let Some(most) = waits.then(most).flatten().filter(|m| limit < Some(*m)) {
+            tool.insert("timeout".into(), most.into());
         }
         Some(json!({
             "hookSpecificOutput": { "hookEventName": "PreToolUse", "updatedInput": tool }
@@ -420,13 +434,16 @@ mod tests {
 
     /// The answer carries every field of the input, with the command changed and, for a command the
     /// agent waits for, the time limit raised to the most there is, never lowered; it says nothing
-    /// about permission. Another tool, a light command and an input that is none get no answer.
-    /// Mutations: answer with the command alone; allow it.
+    /// about permission. Where nothing waits for a turn, the limit is left alone. Another tool, a
+    /// light command and an input that is none get no answer. Mutations: answer with the command
+    /// alone; allow it; raise the limit always.
     #[test]
     fn what_the_agent_hears() {
         let (_tools, hook) = Tools::new("answer");
         let ask = |tool: &str, input: Value| {
-            hook.answer(&json!({"tool_name": tool, "tool_input": input}), 600_000)
+            hook.answer(&json!({"tool_name": tool, "tool_input": input}), &|| {
+                Some(600_000)
+            })
         };
         let new = |input| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": input}});
         let (old, line) = ("cargo test", "evenkeel run -- cargo test");
@@ -453,6 +470,15 @@ mod tests {
         assert_eq!(ask("Write", json!({"command": old})), None);
         assert_eq!(ask("Bash", json!({"command": "ls"})), None);
         assert_eq!(ask("Bash", json!({"command": 3})), None);
-        assert_eq!(hook.answer(&Value::Null, 1), None);
+        assert_eq!(hook.answer(&Value::Null, &|| Some(1)), None);
+        for limit in [json!({}), json!({"timeout": 1000})] {
+            let with = |command: &str| {
+                let mut input = limit.clone();
+                input["command"] = command.into();
+                input
+            };
+            let input = json!({"tool_name": "Bash", "tool_input": with(old)});
+            assert_eq!(hook.answer(&input, &|| None), Some(new(with(line))));
+        }
     }
 }
