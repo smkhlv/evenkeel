@@ -300,8 +300,9 @@ impl<'a> Tick<'a> {
     }
 
     /// The command's tree with the build daemons that work for it counted in, which the hold then
-    /// names, and their part of the footprint. A daemon other builds share belongs to the oldest run
-    /// that counts it, so that no two holds show the same memory.
+    /// names, and their part of the footprint. No two holds show the same memory: a daemon below
+    /// another run is that run's, whose tree has it, and one other builds share is the oldest run's
+    /// that counts it.
     fn measure(&mut self) -> (Reading<Tree>, Kib) {
         let mut tree = self.sampler.tree(self.root);
         self.body.daemons.clear();
@@ -310,9 +311,10 @@ impl<'a> Tick<'a> {
             return (tree, kib);
         };
         let mut parts = self.sampler.daemons(&self.root);
-        if parts.iter().any(|p| p.shared) {
-            let taken = self.taken();
-            parts.retain(|p| !(p.shared && taken.contains(&p.pid)));
+        if !parts.is_empty() {
+            let (runs, named) = self.others();
+            let under = |pid| self.sampler.under(pid, &runs);
+            parts.retain(|p| !(p.shared && named.contains(&p.pid)) && !under(p.pid));
         }
         for part in parts {
             self.body.daemons.push(part.pid);
@@ -322,15 +324,21 @@ impl<'a> Tick<'a> {
         (tree, kib)
     }
 
-    /// The daemons the live holds older than this run's count.
-    fn taken(&self) -> Vec<Pid> {
+    /// The other runs whose command runs now, and the daemons the older ones of them count.
+    fn others(&self) -> (Vec<Pid>, Vec<Pid>) {
         let live = self.a.engine.store().live_holds_unlocked();
         let (now, me) = (RealClock.now().wall, self.a.name);
-        let before = |h: &LiveHold| (h.name.start_ns, h.name.pid) < (me.start_ns, me.pid);
-        let live = live.unwrap_or_default().into_iter();
-        let older = live.filter(before).filter_map(|h| h.body);
-        let counting = older.filter(|b| !b.child_exited && fresh(b.sampled_ns, now));
-        counting.flat_map(|b| b.daemons).collect()
+        let (mut runs, mut named) = (Vec::new(), Vec::new());
+        for h in live.unwrap_or_default() {
+            let Some(b) = h.body.filter(|b| !b.child_exited && h.name != *me) else {
+                continue;
+            };
+            runs.push(b.pid);
+            if (h.name.start_ns, h.name.pid) < (me.start_ns, me.pid) && fresh(b.sampled_ns, now) {
+                named.extend(b.daemons);
+            }
+        }
+        (runs, named)
     }
 
     /// Writes `child_exited` once the command has been reaped, and returns what the ticks

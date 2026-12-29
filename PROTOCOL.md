@@ -539,6 +539,7 @@ its reservation, and passes that descriptor to its command as fd 3 (section 17).
 | `trimmed` | boolean | optional; `true` once the holder acted on a request to trim its hold (section 12.5): `need_mib` then follows its footprint; absent means `false`, and a writer omits it then. No admission reads it |
 | `target_mib` | integer | optional; `1..1073741824` when present; the target its holder applies (section 12.5), written with `need_mib`, `asked_mib` and `trimmed` while the request the holder acts on carries one; absent otherwise, and a writer omits it then. It informs `status` and the waiting client; no admission reads it |
 | `forced` | boolean | optional; `true` when a forced start published the hold, whatever the room (section 13.4); absent means `false`, and a writer omits it then. No admission reads it |
+| `daemons` | string | optional; the pids, in decimal with a comma between and at most 16, of the build daemons whose memory and time `footprint_mib`, the three deltas and `cpu_ns` include (section 23.1); absent when there is none. Another run reads it to leave a shared daemon to the oldest hold that counts it; no admission does |
 
 A body whose `pid` or `start_ns` differs from its name's is malformed. Comparing them needs the
 name, so it is done by the reader of `holds/`, not by a body decoder. A start-ns in a name may be
@@ -1561,6 +1562,10 @@ larger.
 > walks a tree of any size. Its walk also counts a descendant that has exited and is not reaped, as
 > the listing does.
 
+The key `daemon_peak_kib` is OPTIONAL too, under the same rule: how much of `mem_peak_kib` was that
+of the build daemons that worked for the command (section 23.1), which every reading above includes.
+A writer omits it when none did.
+
 The key `mem_sustained_kib` is OPTIONAL too, under the same rule. A writer that ticks (section 23.1)
 takes, at each watch tick of the shared period, that tick's sum; over every 5 consecutive ticks
 whose sums all succeeded it takes the least of the 5, and `mem_sustained_kib` is the largest of
@@ -2027,6 +2032,29 @@ start until it exits, in both modes of section 23.6. Each tick:
    acts on it writes `need_mib`, `asked_mib` and `trimmed`, and `target_mib` while a target holds,
    in every rewrite of the attempt, as a run that follows what it uses writes `need_mib` and
    `asked_mib` in every rewrite.
+   **Build daemons.** A Gradle client hands its build over a loopback connection to a daemon that is
+   no descendant of it, and that daemon hands Kotlin to another one, so the tree alone would show a
+   heavy build as a light one. On macOS the tick adds to the tree's footprint and times those of
+   each daemon that works for the command, with every process below it:
+   - a **daemon** is a process outside the tree, of the same user, that runs as `java` with one of
+     two main classes as an argument of its own: `org.gradle.launcher.daemon.bootstrap.GradleDaemon`
+     or `org.jetbrains.kotlin.daemon.KotlinCompileDaemon`. No other process is ever one, whoever is
+     connected to it;
+   - it **works for the command** when a `java` process of the tree has an established loopback
+     connection to it, or, for a Kotlin daemon, when a Gradle daemon found that way, or a process
+     below that one, has. Nothing is followed from a Kotlin daemon, whose connections lead to every
+     build it serves;
+   - a daemon counts without what is below another daemon: the Kotlin daemon a Gradle daemon started
+     is its child, and counts by itself, only while it works for the command;
+   - two holds never show the same memory. A daemon below the process of another live hold whose
+     command runs is in that run's tree, and counts there alone. One that a Gradle daemon working
+     for someone else is connected to as well is **shared**: it counts for the oldest live hold that
+     names it in `daemons` (section 7.4), and for no other;
+   - a process that was there before it was linked counts only the time it spends from that tick on;
+     one the command brought about counts from its start.
+
+   A tree without a `java` process asks for none of this. A client reads of another process only
+   whether one of its arguments is a main class above, and MUST NOT record its command line.
 2. **Samples.** It enters the section briefly (section 8; a tick that cannot enter within a short
    bound leaves its part of that period to the others) and reads `watch.json`. If the stored sample
    is at least 1.5 s old (a period less a quarter, so that runs ticking every 2 s never leave the

@@ -43,9 +43,10 @@ impl Kind {
     }
 }
 
-/// A daemon that works for a command: its process, that one with every process below it (the
-/// workers a Gradle daemon starts are its children), sorted, and whether a Gradle daemon that works
-/// for someone else is connected to it too.
+/// A daemon that works for a command: its process, that one with every process below it but those of
+/// another daemon, sorted, and whether a Gradle daemon that works for someone else is connected to
+/// it too. A Gradle daemon's workers are its children, and so is the Kotlin daemon it started, which
+/// counts by itself and only while it is linked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Linked {
     pub kind: Kind,
@@ -92,7 +93,11 @@ pub fn linked(procs: &[ProcEntry], tree: &[i32], ask: &mut dyn Ask) -> Vec<Linke
     for c in &clients {
         reached.extend(ask.links(c.pid).iter().filter_map(peer));
     }
-    let children = children(procs);
+    let mut children = children(procs);
+    let known = |pid: &i32| daemons.iter().any(|(p, _)| p.pid == *pid);
+    children
+        .values_mut()
+        .for_each(|c| c.retain(|pid| !known(pid)));
     let kind = |i: usize| daemons.get(i).map(|d| d.1);
     for i in reached.clone() {
         let Some((p, Kind::Gradle)) = daemons.get(i) else {
@@ -156,8 +161,9 @@ mod tests {
     const K: Option<Kind> = Some(Kind::Kotlin);
 
     /// Two builds: the run's (client 11 under 10, daemon 20 with worker 21) and another's (client 31,
-    /// daemon 40). Both daemons compile with Kotlin's 50, which calls each back on a port of its own;
-    /// 51 is an idle Kotlin daemon; 60 is a language server connected to the run's Gradle daemon.
+    /// daemon 40). Both daemons compile with Kotlin's 50, which 20 started and which calls each back on
+    /// a port of its own; 51 is an idle Kotlin daemon 20 started too; 60 is a language server connected
+    /// to the run's Gradle daemon.
     const TABLE: [Row; 11] = [
         (1, 0, b"launchd", 0, None, &[]),
         (10, 1, b"bash", ME, None, &[]),
@@ -176,13 +182,13 @@ mod tests {
         (41, 40, b"java", ME, None, &[]),
         (
             50,
-            1,
+            20,
             b"java",
             ME,
             K,
             &[(5000, 2050), (5000, 2100), (5060, 2060), (5000, 4050)],
         ),
-        (51, 1, b"java", ME, K, &[]),
+        (51, 20, b"java", ME, K, &[]),
         (60, 1, b"java", ME, None, &[(6000, 2070)]),
     ];
 
@@ -247,7 +253,8 @@ mod tests {
     /// build shares; the other build's daemon, the idle one and the language server are not its. Once
     /// the other build's daemon is gone the Kotlin daemon is shared with nobody. Mutations: follow a
     /// Kotlin daemon's connections, and 40 joins; count a Java process of no known kind, and 60 does;
-    /// leave out what is below a daemon, and 21 is missing.
+    /// leave out what is below a daemon, and 21 is missing; go below a daemon into another one, and
+    /// 50 counts twice and 51 once.
     #[test]
     fn a_build_has_its_gradle_daemon_and_the_kotlin_one_behind_it() {
         let gradle = daemon(Kind::Gradle, &[20, 21], false);

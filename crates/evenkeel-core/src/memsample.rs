@@ -249,6 +249,12 @@ impl Sampler {
         parts
     }
 
+    /// Whether `pid` is one of `roots` or below one, in the listing the last [`Sampler::daemons`]
+    /// that found a daemon read.
+    pub fn under(&self, pid: Pid, roots: &[Pid]) -> bool {
+        under(self.table.entries(), pid.get(), roots)
+    }
+
     /// For each root, from one listing, the summed footprint of its descendants, the root itself
     /// excluded, with their largest shared memory once. A live root with nothing below it reads 0;
     /// a root below pid 2, absent or reused has `None`.
@@ -388,6 +394,21 @@ pub(crate) fn children(procs: &[ProcEntry]) -> HashMap<i32, Vec<i32>> {
         out.entry(p.ppid).or_default().push(p.pid);
     }
     out
+}
+
+/// Whether `pid` is one of `roots` or has one among its ancestors in `procs`.
+fn under(procs: &[ProcEntry], mut pid: i32, roots: &[Pid]) -> bool {
+    // A listing is no snapshot: parents that go round in it end with its length.
+    for _ in procs {
+        if roots.iter().any(|r| r.get() == pid) {
+            return true;
+        }
+        let Some(p) = procs.iter().find(|p| p.pid == pid) else {
+            return false;
+        };
+        pid = p.ppid;
+    }
+    false
 }
 
 /// `root` and every process below it, sorted.
@@ -1524,6 +1545,28 @@ mod tests {
         let mut s = Sampler::new();
         assert_eq!(s.alive(ProcRoot { ..gone }), Ok(false));
         assert_eq!(s.tree(gone), Reading::Exited);
+    }
+
+    /// A process below another run's is that run's, however deep, and so is that run's own; one below
+    /// a process that is gone, or in a listing whose parents go round, is nobody's. Mutation: look at
+    /// the parent alone.
+    #[test]
+    fn a_process_below_a_run_is_the_runs() {
+        let p = |pid, ppid| ProcEntry {
+            pid,
+            ppid,
+            #[cfg(target_os = "macos")]
+            uid: 501,
+            start_ns: 0,
+            name: [0; 32],
+            name_len: 0,
+        };
+        let procs = [p(5, 1), p(6, 5), p(7, 6), p(8, 99), p(20, 21), p(21, 20)];
+        let of = |pid| under(&procs, pid, &[Pid::new(5).unwrap(), Pid::new(30).unwrap()]);
+        assert_eq!(
+            [5, 6, 7, 8, 20, 1].map(of),
+            [true, true, true, false, false, false]
+        );
     }
 
     /// What a process of a daemon counts for its run: nothing of what it did before it was linked,
