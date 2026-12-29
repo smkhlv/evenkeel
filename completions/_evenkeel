@@ -17,6 +17,7 @@ commands=(
   'memory:set how much memory admission keeps free on this machine'
   'mode:switch this machine between deciding and only recording'
   'setup:print, or with --apply run, what installs the hook for the agents found'
+  'hook:put heavy commands into the queue for the hook of a coding agent'
   'doctor:check the state directory and the configuration'
   'stats:show what the recent runs of each label used'
   'report:summarize the runs, waits and memory stops of the last days'
@@ -80,6 +81,10 @@ case $cmd in
     ;;
   setup)
     _arguments '--apply[run the commands it prints]'
+    ;;
+  hook)
+    _arguments \
+      '--try=[print how this command would run]:command:'
     ;;
   doctor)
     _arguments \

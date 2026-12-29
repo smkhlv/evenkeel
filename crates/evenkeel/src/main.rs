@@ -51,6 +51,7 @@ fn dispatch(command: Command, io: &mut Io) -> ExitStatus {
         Command::Memory(opts) => cmd::memory::run(opts, io),
         Command::Mode(to) => cmd::mode::run(to, io),
         Command::Doctor(opts) => cmd::doctor::run(&opts, io),
+        Command::Hook(line) => cmd::hook::run(line.as_deref(), io),
         Command::Setup(apply) => cmd::setup::run(apply, io),
         Command::Stats(opts) => cmd::stats::run(&opts, io),
         Command::Report(opts) => cmd::report::run(&opts, io),

@@ -32,6 +32,8 @@ pub enum Command {
     Doctor(DoctorOpts),
     /// `--apply` given.
     Setup(bool),
+    /// `--try`'s command line.
+    Hook(Option<String>),
     Stats(StatsOpts),
     Report(ReportOpts),
     /// `--json` given.
@@ -172,6 +174,7 @@ usage: evenkeel <command> [arguments]
 commands:
   run      run a command inside the budget
   setup    print, and with --apply run, what installs the hook for the coding agents found
+  hook     put heavy commands into the queue for the hook of a coding agent
   status   show the budget, its holders and its queue
   cancel   cancel a waiting request
   start    start a waiting request now, out of turn
@@ -306,6 +309,19 @@ then the lines any other agent adds to the instructions file it reads.
 
   --apply  run those commands, one at a time, stopping at the first that fails; then run
            doctor";
+
+const HOOK_USAGE: &str = "usage: evenkeel hook [--try COMMAND]
+
+Reads on stdin what a coding agent's hook says of the shell command it is about to
+run, and answers with the same command, `evenkeel run --` put before each heavy
+program in it. It answers nothing for a command with none, or one it does not
+understand. The hook of Claude Code calls it (see setup).
+
+  --try  print how COMMAND would run instead
+
+[hook] in config.toml lists commands of your own by their first words, such as
+heavy = [\"just ci\"] and light = [\"cargo check\"]. EVENKEEL_HOOK=off before a
+command keeps it out of the queue.";
 
 const STATS_USAGE: &str = "usage: evenkeel stats [--label LABEL] [--json] | --fit
 
@@ -472,6 +488,12 @@ fn command(a: &mut Args) -> Result<Command, Stop> {
             let g = a.given(SETUP_USAGE, "apply", false)?;
             a.none(&g, "setup: unexpected arguments")?;
             Command::Setup(g.flag("apply"))
+        }
+        "hook" => {
+            let g = a.given(HOOK_USAGE, "try=", false)?;
+            a.none(&g, "hook: unexpected arguments")?;
+            let line = |t: &OsStr| t.to_str().map(str::to_owned);
+            Command::Hook(a.convert(&g, "try", line, "want a command line")?)
         }
         "stats" => {
             let g = a.given(STATS_USAGE, "label= json fit", false)?;
@@ -816,6 +838,7 @@ pub mod tests {
             C::Status(o) => format!("{o:?}"),
             C::Doctor(o) => format!("{o:?}"),
             C::Setup(apply) => format!("setup apply={apply}"),
+            C::Hook(line) => format!("hook {line:?}"),
             C::Stats(o) => format!("{o:?}"),
             C::Report(o) => format!("{o:?}"),
             C::Replay(json) => format!("replay json={json}"),
@@ -871,6 +894,8 @@ pub mod tests {
         mode decide => mode Some(Decide)
         doctor --reset --clear => DoctorOpts { clear: true, reset: true }
         setup --apply => setup apply=true
+        hook => hook None
+        hook --try x => hook Some("x")
         stats --label b --json => StatsOpts { label: Some(Label([98])), json: true, fit: false }
         stats --label= => StatsOpts { label: None, json: false, fit: false }
         stats --fit => StatsOpts { label: None, json: false, fit: true }

@@ -1,5 +1,5 @@
 {
-  "description": "Offers heavy test and build commands back under evenkeel's memory guard",
+  "description": "Puts heavy builds and test runs into evenkeel's queue",
   "hooks": {
     "PreToolUse": [
       {
@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/evenkeel_hook.py\"",
+            "command": "evenkeel hook || true",
             "timeout": 10
           }
         ]

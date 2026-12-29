@@ -1,5 +1,6 @@
 pub mod cancel;
 pub mod doctor;
+pub mod hook;
 pub mod memory;
 pub mod mode;
 pub mod move_;

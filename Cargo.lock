@@ -33,6 +33,7 @@ dependencies = [
  "lexopt",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

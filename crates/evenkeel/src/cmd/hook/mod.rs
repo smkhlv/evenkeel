@@ -1,0 +1,320 @@
+//! `evenkeel hook`: a coding agent's hook hands over the shell command it is about to run, and gets it back
+//! with `evenkeel run --` before each heavy program in it, so that the agent need not know of the queue.
+//! It decides nothing about permission: the agent's own rules judge the command as it then is. A
+//! command it does not understand, and everything that goes wrong here, leaves the command alone.
+
+mod shapes;
+mod shell;
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use evenkeel_core::config;
+use serde_json::{Value, json};
+
+use crate::exit::{ExitStatus, Io};
+use crate::support::said;
+use shapes::{Own, heavy};
+use shell::Word;
+
+/// The most of a hook's input that is read; a longer one is no command a person wrote.
+const MAX_INPUT: u64 = 8 << 20;
+/// How long the agent may let a queued command take, waiting included, when it says no limit of its own:
+/// the most Claude Code allows by default.
+const MOST_MS: u64 = 600_000;
+/// An assignment before a command that keeps it out of the queue.
+const OFF: &str = "EVENKEEL_HOOK=off";
+
+pub fn run(line: Option<&str>, io: &mut Io) -> ExitStatus {
+    let own = config::paths().map(|p| Own::read(&p)).unwrap_or_default();
+    let names = Names {
+        path: std::env::var_os("PATH").map_or(Vec::new(), |p| std::env::split_paths(&p).collect()),
+        me: std::env::current_exe().unwrap_or_default(),
+    };
+    if let Some(line) = line {
+        return said(io, rewrite(line, &own, &names).as_deref().unwrap_or(line));
+    }
+    let mut input = Vec::new();
+    let read = std::io::stdin()
+        .lock()
+        .take(MAX_INPUT)
+        .read_to_end(&mut input);
+    let most = std::env::var("BASH_MAX_TIMEOUT_MS").ok();
+    let most = most.and_then(|ms| ms.parse().ok()).unwrap_or(MOST_MS);
+    match read.ok().and_then(|_| answer(&input, &own, &names, most)) {
+        Some(answer) => said(io, &answer.to_string()),
+        None => ExitStatus::Ok,
+    }
+}
+
+/// What to tell the agent about `input`, which its hook read before a tool's use; `None` says
+/// nothing, and the command runs as it is. The changed input is the whole of it, since it replaces the
+/// agent's, with room for the wait in the time limit of a command that the agent waits for.
+fn answer(input: &[u8], own: &Own, names: &Names, most_ms: u64) -> Option<Value> {
+    let input: Value = serde_json::from_slice(input).ok()?;
+    if input.get("tool_name")?.as_str()? != "Bash" {
+        return None;
+    }
+    let mut tool = input.get("tool_input")?.as_object()?.clone();
+    let line = rewrite(tool.get("command")?.as_str()?, own, names)?;
+    tool.insert("command".into(), line.into());
+    let waits = tool.get("run_in_background") != Some(&Value::Bool(true));
+    if waits && tool.get("timeout").and_then(Value::as_u64) < Some(most_ms) {
+        tool.insert("timeout".into(), most_ms.into());
+    }
+    Some(json!({
+        "hookSpecificOutput": { "hookEventName": "PreToolUse", "updatedInput": tool }
+    }))
+}
+
+/// Where programs are found, and where this one is.
+struct Names {
+    path: Vec<PathBuf>,
+    me: PathBuf,
+}
+
+impl Names {
+    /// Whether `program` can be started: named by its path, or found on `PATH`. One that is not
+    /// is a function or an alias of the shell, which only the shell can run.
+    fn starts(&self, program: &str) -> bool {
+        let runs = |p: PathBuf| {
+            let m = p.metadata();
+            m.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        program.contains('/') || self.path.iter().any(|dir| runs(dir.join(program)))
+    }
+
+    /// How `line` can call evenkeel: by its name when `PATH` finds it and the line leaves `PATH` alone,
+    /// else by its path; `None` when that would need quoting.
+    fn evenkeel(&self, line: &str) -> Option<String> {
+        if self.starts("evenkeel") && !line.contains("PATH=") {
+            return Some("evenkeel".into());
+        }
+        let plain = |b: &u8| b.is_ascii_alphanumeric() || b"/._-+".contains(b);
+        let me = self.me.as_os_str().as_bytes();
+        let plain = me.starts_with(b"/") && me.iter().all(plain);
+        plain.then(|| String::from_utf8_lossy(me).into_owned())
+    }
+}
+
+/// `line` with `evenkeel run --` before each of its heavy programs; `None` when it has none.
+fn rewrite(line: &str, own: &Own, names: &Names) -> Option<String> {
+    let commands = shell::commands(line)?;
+    let place = |c: &Vec<Word>| place(line, c, own, names);
+    let mut at: Vec<usize> = commands.iter().filter_map(place).collect();
+    at.sort_unstable();
+    let me = names.evenkeel(line).filter(|_| !at.is_empty())?;
+    let mut out = line.to_owned();
+    for at in at.into_iter().rev() {
+        out.insert_str(at, &format!("{me} run -- "));
+    }
+    Some(out)
+}
+
+/// Programs that run the command after them: the options that take the next word as their
+/// value, and whether others may stand there. Under one with an option that changes what it does, such as
+/// `command -v`, nothing is heavy.
+const LAUNCHERS: [(&str, &[&str], bool); 12] = [
+    ("nice", &["-n"], true),
+    ("caffeinate", &["-t", "-w"], true),
+    ("stdbuf", &["-i", "-o", "-e"], true),
+    ("time", &[], true),
+    ("arch", &["-arch"], true),
+    ("xcrun", &["--sdk", "-sdk"], false),
+    ("env", &[], false),
+    ("command", &[], false),
+    ("exec", &[], false),
+    ("nohup", &[], false),
+    ("noglob", &[], false),
+    ("nocorrect", &[], false),
+];
+
+/// Where `evenkeel run --` goes in the command of `words`, when it is a heavy one: before its
+/// program, past assignments and launchers, but before a `timeout`, which is to time the command and not
+/// its wait.
+fn place(line: &str, words: &[Word], own: &Own, names: &Names) -> Option<usize> {
+    let mut rest = words;
+    let mut before = None;
+    loop {
+        while let Some((w, after)) = rest.split_first().filter(|(w, _)| assigns(line, w)) {
+            if w.text == OFF {
+                return None;
+            }
+            rest = after;
+        }
+        let (program, after) = rest.split_first()?;
+        let name = Path::new(&program.text)
+            .file_name()
+            .and_then(OsStr::to_str)?;
+        let (values, others): (&[&str], bool) = match name {
+            "timeout" | "gtimeout" => (&["-k", "-s"], true),
+            _ => match LAUNCHERS.iter().find(|l| l.0 == name) {
+                Some(&(_, values, others)) => (values, others),
+                None => break,
+            },
+        };
+        rest = after;
+        while let Some((w, after)) = rest.split_first().filter(|(w, _)| w.text.starts_with('-')) {
+            let value = values.contains(&w.text.as_str());
+            if !value && !others {
+                return None;
+            }
+            rest = after.get(usize::from(value)..)?;
+        }
+        if name.ends_with("timeout") {
+            before = before.or(Some(program.at));
+            rest = rest.get(1..)?; // how long
+        }
+    }
+    let program = rest.first()?;
+    let queued = heavy(rest, own) && names.starts(&program.text);
+    queued.then_some(before.unwrap_or(program.at))
+}
+
+/// Whether `w` assigns a variable: its name and the `=` stand in `line` unquoted.
+fn assigns(line: &str, w: &Word) -> bool {
+    let raw = line.get(w.at..).unwrap_or_default().as_bytes();
+    let name = raw
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_');
+    let n = name.count();
+    n > 0 && !raw.first().is_some_and(u8::is_ascii_digit) && raw.get(n) == Some(&b'=')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A machine where `/bin` has sh, and `/x` evenkeel and the named tools.
+    struct Tools(PathBuf);
+
+    impl Tools {
+        fn new(tag: &str) -> (Tools, Names) {
+            let dir =
+                std::env::temp_dir().join(format!("evenkeel-hook-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir(&dir).unwrap();
+            for name in ["evenkeel", "cargo", "npm", "xcodebuild", "make"] {
+                std::fs::write(dir.join(name), "").unwrap();
+                let run = std::fs::Permissions::from_mode(0o700);
+                std::fs::set_permissions(dir.join(name), run).unwrap();
+            }
+            std::fs::write(dir.join("ninja"), "").unwrap();
+            let names = Names {
+                path: vec![dir.clone()],
+                me: "/opt/evenkeel".into(),
+            };
+            (Tools(dir), names)
+        }
+    }
+
+    impl Drop for Tools {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The words go before each heavy program and nothing else changes: past assignments and
+    /// launchers, before a `timeout`, and by its path where the line sets `PATH`. A command that names
+    /// the way out, one whose program only the shell knows, and one with an option that changes
+    /// what a launcher does stay as they are. Mutation: insert at the command's first word.
+    #[test]
+    fn where_the_words_go() {
+        let (_tools, names) = Tools::new("place");
+        for (line, want) in [
+            ("cargo test", "@ cargo test"),
+            (
+                "cd a && ./gradlew check 2>&1 | tail -5",
+                "cd a && @ ./gradlew check 2>&1 | tail -5",
+            ),
+            (
+                "A=1 cargo test; cargo build &",
+                "A=1 @ cargo test; @ cargo build &",
+            ),
+            (
+                "(B='x y' nice -n 10 cargo test) | tail",
+                "(B='x y' nice -n 10 @ cargo test) | tail",
+            ),
+            (
+                "env A=1 caffeinate -dims cargo test",
+                "env A=1 caffeinate -dims @ cargo test",
+            ),
+            ("time -p cargo test", "time -p @ cargo test"),
+            (
+                "timeout -k 5 600 nice cargo test",
+                "@ timeout -k 5 600 nice cargo test",
+            ),
+            ("xcrun xcodebuild build", "xcrun @ xcodebuild build"),
+            (
+                "echo $(cargo test 2>&1 | tail -1)",
+                "echo $(@ cargo test 2>&1 | tail -1)",
+            ),
+            (
+                "export PATH=/y:$PATH; cargo test",
+                "export PATH=/y:$PATH; /opt/@ cargo test",
+            ),
+        ] {
+            let want = want.replace('@', "evenkeel run --");
+            let got = rewrite(line, &Own::default(), &names);
+            assert_eq!(got, Some(want), "{line}");
+        }
+        for line in [
+            "ls",
+            "EVENKEEL_HOOK=off cargo test",
+            "A=1 EVENKEEL_HOOK=off nice cargo test",
+            "command -v cargo test",
+            "xcrun --find xcodebuild",
+            "env -i cargo test",
+            "sudo cargo test",
+            "evenkeel run -- cargo test",
+            // Neither is on `PATH`, or can be run.
+            "bazel test //...",
+            "ninja all",
+            "cat > f <<EOF\ncargo test\nEOF",
+        ] {
+            assert_eq!(rewrite(line, &Own::default(), &names), None, "{line}");
+        }
+    }
+
+    /// The answer carries every field of the input, with the command changed and, for a command the
+    /// agent waits for, the time limit raised to the most there is, never lowered; it says nothing
+    /// about permission. Another tool, a light command and an input that is none get no answer.
+    /// Mutations: answer with the command alone; allow it.
+    #[test]
+    fn what_the_agent_hears() {
+        let (_tools, names) = Tools::new("answer");
+        let ask = |tool: &str, input: Value| {
+            let input = json!({"tool_name": tool, "tool_input": input}).to_string();
+            answer(input.as_bytes(), &Own::default(), &names, 600_000)
+        };
+        let new = |input| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": input}});
+        let (old, line) = ("cargo test", "evenkeel run -- cargo test");
+        for (input, want) in [
+            (
+                json!({"command": old, "description": "d"}),
+                json!({"command": line, "description": "d", "timeout": 600_000}),
+            ),
+            (
+                json!({"command": old, "timeout": 1000}),
+                json!({"command": line, "timeout": 600_000}),
+            ),
+            (
+                json!({"command": old, "timeout": 900_000}),
+                json!({"command": line, "timeout": 900_000}),
+            ),
+            (
+                json!({"command": old, "run_in_background": true}),
+                json!({"command": line, "run_in_background": true}),
+            ),
+        ] {
+            assert_eq!(ask("Bash", input), Some(new(want)));
+        }
+        assert_eq!(ask("Write", json!({"command": old})), None);
+        assert_eq!(ask("Bash", json!({"command": "ls"})), None);
+        assert_eq!(ask("Bash", json!({"command": 3})), None);
+        assert_eq!(answer(b"{", &Own::default(), &names, 1), None);
+    }
+}

@@ -1,7 +1,3 @@
-# Python bytecode: a default `python3 -m unittest` in integrations/claude-code writes it, and it
-# embeds the checkout's absolute path
-__pycache__/
-*.pyc
 
 # Local files of coding tools and agents: never part of the repository
 /AGENTS.md
