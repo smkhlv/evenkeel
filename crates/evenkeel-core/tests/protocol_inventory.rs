@@ -8,7 +8,7 @@ use std::path::Path;
 use evenkeel_core::store::layout::LAYOUT;
 
 /// The file and directory items of PROTOCOL.md section 2's table, as (name, is a directory), in
-/// the order of the table, and apart the names of the items outside the format. An item's name is
+/// the order of the table, and apart the names of the items outside the format or the directory. An item's name is
 /// its first backquoted word, without the trailing `/` of a directory; the rows of bodies, fields,
 /// environment variables and transitions are skipped.
 fn inventory(doc: &str) -> (Vec<(String, bool)>, Vec<String>) {
@@ -33,7 +33,7 @@ fn inventory(doc: &str) -> (Vec<(String, bool)>, Vec<String>) {
             panic!("section 2's row {item:?} names no item in backquotes");
         };
         let name = name.trim_end_matches('/').to_owned();
-        match item.contains("outside the format") {
+        match item.contains("outside the format") || item.contains("outside `$S`") {
             true => outside.push(name),
             false => items.push((name, dir)),
         }

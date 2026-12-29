@@ -393,7 +393,7 @@ fn jobs(runs: &[RunRecord], m: &Machine) -> (Vec<Job>, Vec<usize>, Mib) {
                 restart: false,
                 real_memory: false,
                 typical_s: of.and_then(runstats::typical_s).unwrap_or(0),
-                light: of.is_some_and(|s| runstats::light(s, false)),
+                light: of.is_some_and(|s| runstats::light(s, None, false)),
                 locks: r
                     .ctx
                     .locks
@@ -402,7 +402,7 @@ fn jobs(runs: &[RunRecord], m: &Machine) -> (Vec<Job>, Vec<usize>, Mib) {
                     .unwrap_or_default(),
                 arrival: None,
             },
-            small: of.is_some_and(|s| runstats::light(s, true)),
+            small: of.is_some_and(|s| runstats::light(s, None, true)),
         });
     }
     (jobs, commands, Mib(whole(free)))

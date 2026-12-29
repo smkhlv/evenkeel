@@ -38,6 +38,10 @@ pub enum Command {
     Report(ReportOpts),
     /// `--json` given.
     Replay(bool),
+    Learn {
+        compare: bool,
+        json: bool,
+    },
     Version,
     /// Help on stdout: a command's usage, or with `None` the list of commands.
     Help(Option<&'static str>),
@@ -190,6 +194,7 @@ commands:
   stats    show what each label's recent runs used
   report   summarize the runs, waits and memory stops of the last days
   replay   show what other rules of the queue would have made of the recorded runs
+  learn    learn from the recorded runs, and say how well a run can be foretold
   version  print the version and the protocol formats implemented";
 
 pub const RUN_USAGE: &str =
@@ -344,6 +349,13 @@ Plays the recorded runs again under other rules of the queue: one, two and three
 slots, the options guard and small, and the memory rule. For each it shows how
 long the result of a long run took and how long a short run waited. How much runs
 slow each other comes from the records too. It changes nothing.";
+
+const LEARN_USAGE: &str = "usage: evenkeel learn [--compare] [--json]
+
+Learns now from the recorded runs how long a command will take and whether it is
+light, which a run otherwise does by itself every twenty runs or so, and says how
+well that went on runs it had not seen. With --compare it tries each model on the
+same runs, and a label's own history beside them, and changes nothing.";
 
 const VERSION_USAGE: &str = "usage: evenkeel version
 
@@ -516,6 +528,12 @@ fn command(a: &mut Args) -> Result<Command, Stop> {
             let g = a.given(REPLAY_USAGE, "json", false)?;
             a.none(&g, "replay: unexpected arguments")?;
             Command::Replay(g.flag("json"))
+        }
+        "learn" => {
+            let g = a.given(LEARN_USAGE, "compare json", false)?;
+            a.none(&g, "learn: unexpected arguments")?;
+            let (compare, json) = (g.flag("compare"), g.flag("json"));
+            Command::Learn { compare, json }
         }
         "version" => {
             let g = a.given(VERSION_USAGE, "", false)?;
@@ -842,6 +860,7 @@ pub mod tests {
             C::Stats(o) => format!("{o:?}"),
             C::Report(o) => format!("{o:?}"),
             C::Replay(json) => format!("replay json={json}"),
+            C::Learn { compare, json } => format!("learn compare={compare} json={json}"),
             C::Version => "version".to_owned(),
             C::Help(h) => format!("help {:?}", h.and_then(|h| h.split(['\n', '[']).next())),
         };
@@ -903,6 +922,8 @@ pub mod tests {
         report --days=30 --json => ReportOpts { days: 30, json: true }
         replay => replay json=false
         replay --json => replay json=true
+        learn => learn compare=false json=false
+        learn --compare --json => learn compare=true json=true
         version => version
         --version => version
         help => help None

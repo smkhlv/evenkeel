@@ -12,16 +12,16 @@ use crate::state::tail::{TAIL_FACTOR_DEN, TAIL_FACTOR_NUM, TAIL_MAX_WINDOW_S, TA
 use crate::store::runlog::RunRecord;
 
 /// How many of a label's latest counted runs its need rests on.
-const WINDOW_RUNS: usize = 20;
+pub(crate) const WINDOW_RUNS: usize = 20;
 /// How far under its peak a run's figure may fall: 1 GiB.
 const SUSTAIN_CAP: Kib = Kib(1 << 20);
 /// How many runs of a window must report their CPU time before the label has a typical one.
 const MIN_CPU_RUNS: usize = 10;
 /// How many counted runs a label needs before its next one can be light.
-const MIN_LIGHT_RUNS: usize = 5;
+pub(crate) const MIN_LIGHT_RUNS: usize = 5;
 /// A short run: over within so many seconds, and at most so large at its peak.
 pub const SHORT_S: f64 = 30.0;
-const SHORT_PEAK: Mib = Mib(2048);
+pub(crate) const SHORT_PEAK: Mib = Mib(2048);
 /// A small run, whatever its length: at most so many cores busy on average, and so large.
 const SMALL_CORES: f64 = 1.0;
 const SMALL_PEAK: Mib = Mib(1024);
@@ -49,7 +49,7 @@ impl LabelStats {
 }
 
 /// Whether `r` says what its label needs.
-fn counted(r: &RunRecord) -> bool {
+pub(crate) fn counted(r: &RunRecord) -> bool {
     !r.label.as_bytes().is_empty() && r.fail_open.is_empty() && r.stops == 0
 }
 
@@ -121,11 +121,12 @@ pub fn typical_s(stats: &LabelStats) -> Option<u64> {
     p90(&ran).map(|s| whole_up(s).max(1))
 }
 
-/// Whether the label's next run is light (PROTOCOL.md section 12.6), judged by the 90th percentile of
-/// each figure over its window, the largest of ten or fewer: a short one, or with `small` one
-/// that uses little of the machine however long it takes. A label with few counted runs, or none
-/// that measured its memory, is not known, and unknown is not light.
-pub fn light(stats: &LabelStats, small: bool) -> bool {
+/// Whether the label's next run is light (PROTOCOL.md section 12.6): a short one, or with `small` one
+/// that uses little of the machine however long it takes. That a run is short `foretold` says, when
+/// a model knows; else, as the rest, the 90th percentile of each figure over the label's window, the
+/// largest of ten or fewer. A label with few counted runs, or none that measured its memory, is not
+/// known, and unknown is not light.
+pub fn light(stats: &LabelStats, foretold: Option<bool>, small: bool) -> bool {
     let Some(peak) = peak_need_of(stats).filter(|_| stats.window.len() >= MIN_LIGHT_RUNS) else {
         return false;
     };
@@ -134,7 +135,7 @@ pub fn light(stats: &LabelStats, small: bool) -> bool {
     let cores = |r: &RunRecord| Some(r.ctx.cpu_s? / r.ran_s.max(1.0));
     let busy = sorted(stats.window.iter().filter_map(cores));
     let every = busy.len() == stats.window.len();
-    (peak <= SHORT_PEAK && within(ran, SHORT_S))
+    foretold.unwrap_or(peak <= SHORT_PEAK && within(ran, SHORT_S))
         || (small && every && peak <= SMALL_PEAK && within(busy, SMALL_CORES))
 }
 
@@ -379,7 +380,7 @@ mod tests {
         ];
         for (name, stats, plain, small) in rows {
             assert_eq!(
-                (light(&stats, false), light(&stats, true)),
+                (light(&stats, None, false), light(&stats, None, true)),
                 (plain, small),
                 "{name}"
             );

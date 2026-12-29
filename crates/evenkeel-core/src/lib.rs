@@ -10,6 +10,7 @@ pub mod docker;
 pub mod engine;
 pub mod errors;
 pub mod hooks;
+pub mod learn;
 pub mod memsample;
 pub mod needs;
 pub mod replay;

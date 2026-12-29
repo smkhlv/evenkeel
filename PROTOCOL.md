@@ -257,8 +257,8 @@ config.toml      configuration (section 5.3); optional, present only under the o
 needs.toml       needs file (section 5.4); optional, present only under the override; never checked
 ```
 
-`log/` may also contain `runs.1.jsonl` and `words.key` (section 7.10). Each of
-`queue/`, `holds/`, `cancel/`, `start/`, `order/`, `quiet/`, `nostop/` and `$S` itself may contain temporary files named `.tmp-<pid>-<seq>`
+`log/` may also contain `runs.1.jsonl`, `words.key` and `model.json` (section 7.10). Each of
+`queue/`, `holds/`, `cancel/`, `start/`, `order/`, `quiet/`, `nostop/`, `log/` and `$S` itself may contain temporary files named `.tmp-<pid>-<seq>`
 (section 11). A client creates a directory of the layout when it first needs it, with mode `0700`;
 `EEXIST` is not an error, and the existing entry is checked as in section 4.2. Missing ancestors
 of `$S` (`~/.local/state/` often does not exist) are created with mode `0700` and are not checked:
@@ -293,8 +293,8 @@ and `telemetry/`, whatever `FORMAT` named: the format-stable file (section 15.1)
 clients may hold open, the configuration, and the run log, which is what every label's
 learned need and normal stall share come from (sections 20 and 23); a reader skips the lines it
 cannot parse (sections 7.10 and 23.6), so nothing is protected by removing them. To make the labels
-learn again, remove `log/runs.jsonl` and
-`log/runs.1.jsonl`; to set one label's need, pin it in the needs file (section 5.4). A reset
+learn again, remove `log/runs.jsonl`, `log/runs.1.jsonl` and
+`log/model.json`; to set one label's need, pin it in the needs file (section 5.4). A reset
 never deletes, renames or replaces `admit.lock`. Whatever `FORMAT` names, missing, malformed or another format, it recreates
 the directory as format 8; a live hold or ticket of any format stops it. It does not reconcile
 first (section 10.4): it removes every entry of `queue/`, `holds/`, `cancel/`, `start/`, `order/`, `quiet/` and `nostop/` reconciliation
@@ -658,6 +658,12 @@ parse, and lines with a value outside its range (section 20).
 run that needs it creates it, and nobody replaces one of 16 bytes: words hashed with another key would
 not match those already in the log. A file of another size was cut short by a crash or a full disk and
 is made again. A client that cannot read or write it writes no words.
+
+`$S/log/model.json` is what the CLI has learned from those lines (section 20.2), one JSON object of at
+most 4 MiB. It is a cache and no part of the format: the log it came from makes it again, any client may
+remove it, and one that does not know it ignores it. It is replaced with a plain `rename` outside the
+section, so the last writer wins; a file that is missing, too long, malformed or of another `schema` than
+the reader's is no model.
 
 ### 7.11 watch.json
 
@@ -1030,7 +1036,7 @@ neither does a reset (section 4.4), and neither does a watchdog tick (section 23
    owner or mode) is not an entry for this purpose: it never protects a cancel or start request or an
    override. It also removes every mark in `quiet/` and `nostop/` whose id is neither such a ticket's
    nor a hold's that step 1 left in place;
-3. removes every temporary file (`.tmp-*`) in `$S`, `queue/`, `holds/`, `cancel/`, `start/`, `order/`, `quiet/` and `nostop/` whose mtime is
+3. removes every temporary file (`.tmp-*`) in `$S`, `queue/`, `holds/`, `cancel/`, `start/`, `order/`, `quiet/`, `nostop/` and `log/` whose mtime is
    older than 30 s;
 4. writes `gen` with `reconciled_ns` set to the current wall clock, and with `gen` increased by one
    if it removed anything.
@@ -1065,7 +1071,7 @@ Inside the section, a publication of a ticket, hold, cancel or start request, ma
      which replaces an existing file.
 
 The writer keeps its original descriptor: writing the body never closes the only lock-carrying
-descriptor. Temporary files are created only inside the section. A writer whose publication fails
+descriptor. Temporary files are created only inside the section, but for that of `log/model.json` (section 7.10). A writer whose publication fails
 (writing the body fails, the move fails, a final name is taken) removes its own temporary before it
 leaves the section. A temporary left behind belongs to a writer that died inside the section and is
 removed by reconciliation; no client removes another writer's temporary in any other way. After a
@@ -1348,8 +1354,9 @@ Past a hold or a ticket without a typical run time, nobody can tell. It informs 
 `status`; no admission reads it.
 
 > **Implementation note.** The CLI calls a run light when its label has at least 5 counted runs among its
-> last 20 and the 90th percentiles of their figures are at most 30 s of run time and 2 GiB of memory
-> (section 5.4); with `small` also when they are at most 1 GiB and one core, the run's `cpu_s` over its
+> last 20 that measured their memory and its model expects a short and small run (section 20.2). While
+> there is no model that can say so, the run is light when the 90th percentiles of those runs' figures are
+> at most 30 s of run time and 2 GiB of memory (section 5.4); with `small` also when they are at most 1 GiB and one core, the run's `cpu_s` over its
 > `ran_s` (section 20.1), however long it takes, and every one of those runs measured its CPU time.
 
 ### 12.7 Locks
@@ -1815,6 +1822,26 @@ to a shell gives the words of its commands. A path from the root, also as an opt
 last element, so that a command has the same words in every worktree.
 
 Which runs went on beside a run is not written: `time_ns`, `waited_s` and `ran_s` of the lines say it.
+
+### 20.2 The model
+
+This section describes the CLI and binds no other client. From the latest 5,000 counted runs, once there
+are 300, it learns to foretell how long a command will take and, from those that measured it, how much
+memory. It knows a run by its label, its words, its worktree, what earlier runs of the same label, command
+and worktree took, how long ago the last was, and how many runs go on beside it. It never learns from a run
+that had not ended by then.
+
+- **What it says.** A run is light when its foretold run time is under a bound, and nine of ten runs with
+  such a forecast stay under 2 GiB. The bound is the largest that lets at most 2 % of the runs of 2 min
+  or more past, judged by forecasts of runs the model had not seen; with fewer than 50 such runs there is
+  none, and the label's own history decides (section 12.6). Under the slots rule the foretold run time is
+  the request's `typical_s`. What a run reserves it does not change.
+- **When it learns.** At the end of a run, after its slot is free and its line written, when the log has
+  grown by 12 KiB since, or was rotated; and when `evenkeel learn` is run.
+- **Which model.** A linear one to begin with. Once a week, after a run of 5 min or more, boosted trees and
+  a small neural network are tried beside it on the latest runs, each foretold from earlier ones alone.
+  One that is better in both the typical error and the order of short and long runs, three times in a
+  row, takes over. `evenkeel learn --compare` shows the same comparison.
 
 ## 21. Worked examples
 

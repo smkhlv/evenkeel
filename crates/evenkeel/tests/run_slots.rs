@@ -6,11 +6,16 @@
 mod support;
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::fs::File;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use evenkeel_core::context::Context;
+use evenkeel_core::spec::{Kib, Label, WallNs};
+use evenkeel_core::store::runlog::RunRecord;
+use evenkeel_sys::host::wall_ns;
 use serde_json::Value;
 use support::{Run, Scratch, until};
 
@@ -261,4 +266,58 @@ fn a_process_left_behind_keeps_no_slot_and_no_lock() {
     assert_eq!(b.finish(), 0);
     let left = String::from_utf8(out.stdout).unwrap();
     let _ = std::process::Command::new("kill").arg(left.trim()).status();
+}
+
+/// Once there is a model, the words of a command say whether it is light and how long it will take,
+/// where the history of its label has quick and long runs as one. The first run that ends learns from
+/// the log by itself. Mutations: no `learn` at a run's end; `light` that never asks the model.
+#[test]
+fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
+    let s = scratch("model", "rule = \"slots\"");
+    let script = "touch t.on; until test -e t.end; do sleep 0.02; done";
+    let argv = |word: &str| ["/bin/sh", "-c", script, word].map(OsString::from);
+    let store = s.store();
+    let words = |word: &str| {
+        let key = store.words_key().unwrap();
+        key.words(s.0.file_name().unwrap(), &argv(word))
+    };
+    let (quick, full) = (words("quick"), words("full"));
+    let hour_ago = WallNs(wall_ns() - 3_600_000_000_000);
+    for i in 0..400 {
+        let long = i % 3 == 0;
+        let run = RunRecord {
+            time_ns: WallNs(hour_ago.0 - (400 - i) * 700_000_000_000),
+            label: Label::new(b"t".to_vec()).unwrap(),
+            ran_s: if long { 600.0 } else { 5.0 },
+            mem_peak_kib: Some(Kib(if long { 3 << 20 } else { 200 << 10 })),
+            ctx: Context {
+                words: if long { full.clone() } else { quick.clone() },
+                ..Context::default()
+            },
+            ..RunRecord::default()
+        };
+        store.append_run(&run).ok().unwrap();
+    }
+    let start = |word: &str| {
+        let _ = std::fs::remove_file(s.0.join("t.end"));
+        let mut cmd = s.command();
+        cmd.args(["run", "--label", "t", "--"]).args(argv(word));
+        let child = cmd.current_dir(&s.0).stdin(Stdio::null()).spawn();
+        let mut hold = None;
+        until("the hold", || {
+            hold = s.hold_of("t");
+            hold.is_some()
+        });
+        std::fs::write(s.0.join("t.end"), "").unwrap();
+        assert!(child.unwrap().wait().unwrap().success());
+        let hold = hold.unwrap().1;
+        (hold.light, hold.typical_s)
+    };
+    // The label's own history: one run in three was long.
+    assert_eq!(start("quick"), (false, 600));
+    assert!(s.state().join("log/model.json").exists());
+    let (light, typical_s) = start("quick");
+    assert!(light && typical_s < 20, "{light} {typical_s}");
+    let (light, typical_s) = start("full");
+    assert!(!light && typical_s > 200, "{light} {typical_s}");
 }

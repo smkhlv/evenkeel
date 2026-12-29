@@ -9,7 +9,7 @@ use evenkeel_sys::fs::Dir;
 
 use crate::errors::{Op, StateError};
 use crate::store::r#gen::{Gen, next_gen};
-use crate::store::layout::{LAYOUT, read_names};
+use crate::store::layout::{Entry, LAYOUT, read_names};
 use crate::store::policy::{ENTRY_CLOSED, Stray, check, is_tmp_name, name_matches};
 use crate::store::section::Section;
 use crate::store::side::{LiveIds, Step, removed_at};
@@ -93,9 +93,12 @@ impl Section<'_> {
             }
         }
 
-        // 3. Temporaries older than 30 s, in the state directory and every directory of jobs.
+        // 3. Temporaries older than 30 s, in the state directory, every directory of jobs and log/.
         removed += old_temporaries(&store.root, &store.path, now.0, true)?;
-        for row in LAYOUT.iter().filter(|r| r.dir && r.per_job.is_some()) {
+        for row in LAYOUT
+            .iter()
+            .filter(|r| r.dir && (r.per_job.is_some() || r.entry == Entry::Log))
+        {
             if let Some(d) = store.existing_dir(row.entry)? {
                 removed += old_temporaries(&d, &store.path.join(row.name), now.0, false)?;
             }
@@ -152,7 +155,6 @@ mod tests {
     use super::*;
     use crate::spec::WallNs;
     use crate::store::Store;
-    use crate::store::layout::Entry;
     use crate::store::policy::tests::{Scratch, ok, open, state_error};
     use crate::store::publish::tests::{names, ticket};
     use crate::store::section::tests::{entered, hold};

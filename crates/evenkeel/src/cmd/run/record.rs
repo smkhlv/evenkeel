@@ -36,6 +36,8 @@ use crate::text::escaped;
 
 /// How long the run log's rotation waits to enter the section.
 const ROTATE_WAIT: Duration = Duration::from_secs(2);
+/// After a run of so many seconds there is time to compare the models.
+const COMPARE_AFTER_S: f64 = 300.0;
 /// The longest window a run-log line carries.
 const MAX_WINDOW_S: f64 = 86_400.0;
 /// The most holders a `waiting` line lists, so that it fits a line.
@@ -482,7 +484,8 @@ fn memory(f: Fields, m: Option<&MemView>, real: bool) -> Fields {
 /// Appends `rec` to the run log of `store` outside the section (PROTOCOL.md section 20): at
 /// 10 MiB it first rotates the log inside the section, entered within 2 s, and it appends only
 /// while `FORMAT`, read again just before, is still this client's. A rotation that fails costs
-/// the rotation, not the line.
+/// the rotation, not the line. Then the model learns from the log when enough is new in it; after a
+/// run this long nobody minds the seconds that comparing the models takes.
 fn append(io: &mut Io, store: &Store, rec: &RunRecord) {
     if store.run_log_needs_rotation()
         && let Ok(sec) = store.enter(ROTATE_WAIT)
@@ -494,7 +497,10 @@ fn append(io: &mut Io, store: &Store, rec: &RunRecord) {
         return;
     }
     if let Err(e) = store.append_run(rec) {
-        say(io, "the run log was not written", &e);
+        return say(io, "the run log was not written", &e);
+    }
+    if let Err(e) = store.learn(RealClock.now().wall, rec.ran_s >= COMPARE_AFTER_S) {
+        say(io, "the model was not renewed", &e);
     }
 }
 

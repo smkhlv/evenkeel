@@ -12,7 +12,7 @@ _evenkeel() {
 		prev=${COMP_WORDS[COMP_CWORD - 2]}
 	fi
 	if ((COMP_CWORD == 1)); then
-		opts='run status cancel start move quiet no-stop trim stop watch memory mode setup hook doctor stats report replay version'
+		opts='run status cancel start move quiet no-stop trim stop watch memory mode setup hook doctor stats report replay learn version'
 		COMPREPLY=($(compgen -W "$opts" -- "$cur"))
 		return
 	fi
@@ -48,6 +48,7 @@ _evenkeel() {
 		stats) opts='--label --json --fit' ;;
 		report) opts='--days --json' ;;
 		replay) opts='--json' ;;
+		learn) opts='--compare --json' ;;
 		*) return ;;
 		esac
 		;;

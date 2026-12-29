@@ -155,25 +155,26 @@ fn spoken(arg: &[u8]) -> Vec<Vec<u8>> {
 }
 
 impl Store {
+    /// The key of this machine's words; `None` when no run has made one yet.
+    pub fn known_words_key(&self) -> Option<Key> {
+        let o = self.open_entry(Entry::Log, OsStr::new(KEY), OpenHow::READ);
+        let (mut f, mut b) = (o.ok()?.file, [0; 16]);
+        f.read_exact(&mut b).ok().map(|()| Key::new(b))
+    }
+
     /// The key of this machine's words, made at the first call; `None` when it cannot be read or
     /// written, and then a line carries no words. One cut short by a full disk is made again.
     pub fn words_key(&self) -> Option<Key> {
-        let name = OsStr::new(KEY);
-        let how = |create_excl| OpenHow {
-            write: create_excl,
-            create_excl,
-            append: create_excl,
-            mode: FILE_MODE,
-        };
-        let read = || {
-            let mut b = [0; 16];
-            let o = self.open_entry(Entry::Log, name, how(false)).ok()?;
-            let mut f = o.file;
-            f.read_exact(&mut b).ok().map(|()| Key::new(b))
-        };
-        if let Some(key) = read() {
+        if let Some(key) = self.known_words_key() {
             return Some(key);
         }
+        let name = OsStr::new(KEY);
+        let how = OpenHow {
+            write: true,
+            create_excl: true,
+            append: true,
+            mode: FILE_MODE,
+        };
         if let Ok(Some(d)) = self.existing_dir(Entry::Log) {
             let _ = d.unlink(name);
         }
@@ -182,11 +183,11 @@ impl Store {
             .ok()?
             .read_exact(&mut b)
             .ok()?;
-        if let Ok(o) = self.open_entry(Entry::Log, name, how(true)) {
+        if let Ok(o) = self.open_entry(Entry::Log, name, how) {
             let _ = write_once(o.file.as_fd(), &b);
         }
         // What the file now holds: another run may have made it at the same moment.
-        read()
+        self.known_words_key()
     }
 }
 

@@ -80,7 +80,7 @@ impl Seen {
 
 /// The hashed words of `argv` run in `dir`, and its worktree's path hashed. Outside a repository
 /// the directory is the last element of its path, and there is no worktree.
-fn words(key: &Key, dir: &Path, argv: &[OsString]) -> (Vec<u32>, Option<u32>) {
+pub fn words(key: &Key, dir: &Path, argv: &[OsString]) -> (Vec<u32>, Option<u32>) {
     let root = dir.ancestors().find(|d| d.join(".git").exists());
     let below = match root {
         Some(root) => dir.strip_prefix(root).ok().map(Path::as_os_str),

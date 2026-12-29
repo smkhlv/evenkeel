@@ -1,6 +1,7 @@
 //! What the agent's own settings refuse, or ask about first. Such a rule names a command by how it
 //! starts, and `evenkeel run --` before it would take it out of the rule: so a command that a rule
-//! speaks of stays as it is. Rules given on the agent's command line are not to be seen from here.
+//! speaks of stays as it is. Rules given on the agent's command line (`--settings`,
+//! `--disallowedTools`) are not to be seen from here.
 
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
@@ -27,10 +28,19 @@ impl Rules {
         let parts = std::fs::read_dir(machine.join("managed-settings.d"));
         let parts = parts.into_iter().flatten().flatten().map(|e| e.path());
         let mut files = vec![machine.join("managed-settings.json")];
-        files.extend(parts);
-        files.extend(user.map(|d| d.join("settings.json")));
+        files.extend(parts.filter(|p| p.extension().is_some_and(|e| e == "json")));
+        // The second is what the organisation's server last sent.
+        for name in ["settings.json", "remote-settings.json"] {
+            files.extend(user.iter().map(|d| d.join(name)));
+        }
         for name in ["settings.json", "settings.local.json"] {
             files.extend(project.iter().map(|d| d.join(name)));
+        }
+        let managed = Path::new("/Library/Managed Preferences");
+        let own = var("USER").map(|u| managed.join(u));
+        let mut managed = std::iter::once(managed.to_owned()).chain(own);
+        if managed.any(|d| speaks_of_bash(&d.join("com.anthropic.claudecode.plist"))) {
+            return Rules(None);
         }
         Rules::read(&files)
     }
@@ -63,6 +73,15 @@ impl Rules {
             return true;
         };
         all.iter().any(|p| starts_as(text, p))
+    }
+}
+
+/// Whether a device manager's settings may have a rule for a shell command. They are a binary property
+/// list, which is not decoded here; it holds such a text as it is.
+fn speaks_of_bash(file: &Path) -> bool {
+    match std::fs::read(file) {
+        Ok(b) => b.windows(4).any(|w| w == b"Bash"),
+        Err(e) => e.kind() != NotFound,
     }
 }
 
@@ -133,6 +152,14 @@ mod tests {
         assert!(!rules("{}").speak_of("cargo test"));
         // What cannot be read may hold any rule.
         assert!(rules("{").speak_of("cargo test"));
+        for (text, want) in [
+            ("bplist00_\x10\x10Bash(cargo test)", true),
+            ("bplist00", false),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(speaks_of_bash(&file), want, "{text}");
+        }
+        assert!(!speaks_of_bash(&dir.join("none")) && speaks_of_bash(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

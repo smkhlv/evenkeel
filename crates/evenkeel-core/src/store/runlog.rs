@@ -307,9 +307,14 @@ impl Store {
 
     /// Whether `log/runs.jsonl` is at or above 10 MiB.
     pub fn run_log_needs_rotation(&self) -> bool {
+        self.run_log_bytes() >= ROTATE_RUN_LOG_AT
+    }
+
+    /// How long `log/runs.jsonl` is; 0 when there is none.
+    pub fn run_log_bytes(&self) -> u64 {
         let d = self.existing_dir(Entry::Log).ok().flatten();
         let st = d.and_then(|d| d.stat_at(OsStr::new(RUN_LOG)).ok());
-        st.is_some_and(|st| st.size >= ROTATE_RUN_LOG_AT)
+        st.map_or(0, |st| st.size)
     }
 }
 

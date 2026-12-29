@@ -1604,9 +1604,15 @@ mod tests {
         let Ok(part) = std::env::var("EVENKEEL_TEST_JAVA") else {
             return;
         };
+        // 150 ms of its own CPU time, however little of it a busy machine gives at once.
         let work = || {
-            let end = std::time::Instant::now() + std::time::Duration::from_millis(150);
-            while std::time::Instant::now() < end {}
+            let me = i32::try_from(std::process::id()).unwrap();
+            let used = || proc::proc_usage(me).unwrap().user_ns;
+            let end = used() + 150_000_000;
+            while used() < end {
+                let end = std::time::Instant::now() + std::time::Duration::from_millis(1);
+                while std::time::Instant::now() < end {}
+            }
         };
         if let Ok(port) = part.parse::<u16>() {
             let link = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -1619,6 +1625,7 @@ mod tests {
         work();
         eprintln!("port {}", listener.local_addr().unwrap().port());
         let link = listener.accept().unwrap();
+        eprintln!("linked");
         for _ in std::io::stdin().lock().lines() {
             work();
             eprintln!("worked");
@@ -1658,6 +1665,8 @@ mod tests {
         let port = said.next().unwrap().unwrap().replace("port ", "");
         let (client, mut up) = start(&port, &[]);
         assert_eq!(up.next().unwrap().unwrap(), "up");
+        // Until the daemon takes the connection it has none to be found by.
+        assert_eq!(said.next().unwrap().unwrap(), "linked");
         let (r, mut s) = (listed(client.id()), Sampler::new());
         let mut read = || (s.tree(r), s.daemons(&r));
         let (tree, first) = read();

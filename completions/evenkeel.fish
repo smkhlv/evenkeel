@@ -22,6 +22,7 @@ complete -c evenkeel -n __fish_use_subcommand -f -a doctor -d 'check the state d
 complete -c evenkeel -n __fish_use_subcommand -f -a stats -d 'show what the recent runs of each label used'
 complete -c evenkeel -n __fish_use_subcommand -f -a report -d 'summarize the runs, waits and memory stops of the last days'
 complete -c evenkeel -n __fish_use_subcommand -f -a replay -d 'show what other rules of the queue would have made of the recorded runs'
+complete -c evenkeel -n __fish_use_subcommand -f -a learn -d 'learn from the recorded runs, and say how well a run can be foretold'
 complete -c evenkeel -n __fish_use_subcommand -f -a version -d 'print the version and the protocol formats implemented'
 
 complete -c evenkeel -n '__evenkeel_in run' -l label -x -d 'a name for the request'
@@ -57,3 +58,5 @@ complete -c evenkeel -n '__evenkeel_in stats' -f -l fit -d 'how many of the five
 complete -c evenkeel -n '__evenkeel_in report' -f -l days -x -d 'the last N days, 7 by default'
 complete -c evenkeel -n '__evenkeel_in report' -f -l json -d 'print JSON'
 complete -c evenkeel -n '__evenkeel_in replay' -f -l json -d 'print JSON'
+complete -c evenkeel -n '__evenkeel_in learn' -f -l compare -d 'try each model on the same runs'
+complete -c evenkeel -n '__evenkeel_in learn' -f -l json -d 'print JSON'
