@@ -28,8 +28,9 @@ two minutes more. Under a slow run stands why:
 | the machine was short of memory | Memory was being compressed and swapped | `free`, then step 3 |
 | nothing recorded explains it | It waited for something: a lock another build holds, the network, a slow disk | Look in its output for a line such as cargo's `Blocking waiting for file lock`, and for downloads |
 
-If the line names a folder with very many files, starting programs from it is slow. `cargo clean` empties
-Cargo's; the next build then starts from nothing, so ask the user first.
+After any run of two minutes or more evenkeel may also name a build folder that holds very many files. Every new
+program in such a folder, each test binary for one, starts slowly: with half a million files it took 30 seconds and
+more. `cargo clean` empties it. The next build then starts from nothing, so ask the user first.
 
 ## 2. Is something wrong now?
 

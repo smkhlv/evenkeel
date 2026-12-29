@@ -57,7 +57,7 @@ heavy = ["just ci", "./scripts/test.sh"]  # commands of your own, by their first
 light = ["cargo check"]                 # leave these alone
 ```
 
-A run that is known to be short takes no slot and waits for none, whatever the rule.
+With `rule = "slots"` a run that is known to be short takes no slot and waits for nobody.
 
 ## What one command needs: `~/.config/evenkeel/needs.toml`
 

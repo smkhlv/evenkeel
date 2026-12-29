@@ -32,33 +32,39 @@ pub fn live(store: &Store) -> Vec<f64> {
     heavy.map(|b| b.start_ns.0 as f64 / 1e9).collect()
 }
 
-/// Says on `io` why the run of `r`, just recorded in `store`, was slow, when it was. A run stopped
-/// for its memory has lines of its own.
+/// Says on `io` why the run of `r`, just recorded in `store`, was slow, when it was, and after any long
+/// run that its build folder is overfull: that comes about so slowly that no run stands out by it. A
+/// run stopped for its memory has lines of its own.
 pub fn tell(io: &mut Io, store: &Store, r: &RunRecord) {
+    let dir = std::env::current_dir().ok();
+    tell_in(io, store, r, (dir.as_deref(), BLOATED));
+}
+
+fn tell_in(io: &mut Io, store: &Store, r: &RunRecord, (dir, bloated): (Option<&Path>, u64)) {
     if r.ran_s < MORE_S || r.stops > 0 {
         return;
     }
-    let Ok((log, _)) = store.read_runs() else {
-        return;
+    let slow = || {
+        let (log, _) = store.read_runs().ok()?;
+        let slow = Runs::new(&log, live(store), machine()).why(r)?;
+        let label = label_text(r.label.as_bytes());
+        Some(format!(
+            "{label} was slow: {}; {}",
+            times(&slow),
+            why(&slow)
+        ))
     };
-    let Some(slow) = Runs::new(&log, live(store), machine()).why(r) else {
-        return;
-    };
-    let label = label_text(r.label.as_bytes());
-    let mut said = format!(
-        "evenkeel: {label} was slow: {}; {}",
-        times(&slow),
-        why(&slow)
-    );
-    let dir = std::env::current_dir().ok();
-    if let Some((deps, files)) = dir.and_then(|d| overfull(&d, BLOATED)) {
-        said += &format!(
-            "; {} holds {files} files, which slows every start of a new program in it: cargo clean \
-             empties it",
-            escaped(deps.as_os_str().as_encoded_bytes()),
-        );
+    let full = dir.and_then(|d| overfull(d, bloated)).map(|(deps, files)| {
+        let deps = escaped(deps.as_os_str().as_encoded_bytes());
+        format!(
+            "{deps} holds {files} files, which slows every start of a new program in it: cargo clean \
+             empties it"
+        )
+    });
+    let said: Vec<String> = slow().into_iter().chain(full).collect();
+    if !said.is_empty() {
+        let _ = io.err(&format!("evenkeel: {}", said.join("; ")));
     }
-    let _ = io.err(&said);
 }
 
 fn secs(s: f64) -> String {
@@ -211,6 +217,43 @@ mod tests {
             ..log[3].clone()
         };
         assert_eq!(said(&stopped), "");
+    }
+
+    /// An overfull build folder is told after every long run, in the line of a slow one or in one of its
+    /// own, and after no short one. Mutation: only after a slow run.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_overfull_build_folder_is_told() {
+        let s = Scratch::new(None);
+        s.write("FORMAT", b"evenkeel-protocol 8\n");
+        let line = |minute: i64, ran_s: u32| {
+            let time_ns = 1_790_000_000_000_000_000 + minute * 60_000_000_000;
+            format!(
+                r#"{{"time_ns":{time_ns},"label":"gate","waited_s":0,"ran_s":{ran_s},"exit":0,"fail_open":"","words":[7]}}"#
+            ) + "\n"
+        };
+        let log = line(0, 130) + &line(3, 130) + &line(6, 130) + &line(9, 131) + &line(20, 600);
+        s.write("log/runs.jsonl", log.as_bytes());
+        for i in 0..40 {
+            s.write(&format!("app/target/debug/deps/lib{i}.o"), b"");
+        }
+        let store = Store::open_read_only(&s.0).ok().flatten().unwrap();
+        let (log, _) = store.read_runs().ok().unwrap();
+        let said = |r: &RunRecord| {
+            let (mut io, _, err) = captured();
+            tell_in(&mut io, &store, r, (Some(&s.0.join("app")), 40));
+            err.text()
+        };
+        let deps = s.0.join("app/target/debug/deps");
+        let holds = format!("{} holds ", deps.display());
+        assert!(said(&log[3]).starts_with(&format!("evenkeel: {holds}")));
+        let slow = said(&log[4]);
+        assert!(slow.starts_with("evenkeel: gate was slow: ") && slow.contains(&holds));
+        let short = RunRecord {
+            ran_s: 119.0,
+            ..log[3].clone()
+        };
+        assert_eq!(said(&short), "");
     }
 
     /// The build folder is looked for from the command's folder up to its repository and no

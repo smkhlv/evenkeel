@@ -116,6 +116,8 @@ A command that starts at once prints nothing of evenkeel's. Otherwise there are 
 - `evenkeel: gradlew check@app was slow: it took 14m56s, usually 4m11s …; 1.7 heavy runs went on beside it …`:
   the run is over, and this is why it took long.
 - `evenkeel: … was slow …; its record does not say why`: nothing in the record explains it.
+- `evenkeel: …/target/debug/deps holds 510000 files …`: Cargo's build folder is so full that every new program in it
+  starts slowly. `cargo clean` empties it; the next build then starts from nothing.
 - `evenkeel: memory stop 1 of 3: …`: only for a command marked as safe to run again. evenkeel stopped it to
   protect the machine and starts it again itself.
 - a line that says the command runs outside the queue: evenkeel itself has a problem, and the command still runs
