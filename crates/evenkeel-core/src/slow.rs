@@ -150,7 +150,8 @@ impl<'a> Runs<'a> {
             .map(|o| (to.min(start(o) + o.ran_s) - from.max(start(o))).max(0.0))
             .sum();
         let live: f64 = self.live.iter().map(|s| (to - from.max(*s)).max(0.0)).sum();
-        (ended + live) / r.ran_s.max(1e-3)
+        // A sum of nothing is -0.0, which a line would show.
+        (0.0 + ended + live) / r.ran_s.max(1e-3)
     }
 
     /// Why `r` was slow; `None` when it was not, or when nothing says what is usual.
@@ -311,6 +312,11 @@ mod tests {
         assert_eq!(slow.causes, [Cause::HeavyRuns(of)]);
         let alone = why(&log[3..], vec![]).unwrap();
         assert!(matches!(alone.causes[..], [Cause::OtherWork(_)]));
+        // Nothing beside the usual ones is 0, which a line shows without a sign.
+        let mut log: Vec<RunRecord> = (0..5).map(|i| run(1, 100 * i, 60.0)).collect();
+        log.extend([run(2, 999, 660.0), run(1, 1000, 600.0)]);
+        let slow = why(&log, vec![]).unwrap();
+        assert!(matches!(slow.causes[..], [Cause::HeavyRuns(f)] if f.usual.is_sign_positive()));
     }
 
     /// Usual is what earlier successful runs of the same command took, else those of its label in its

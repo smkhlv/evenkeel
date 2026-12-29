@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 
+use evenkeel_core::config::Rule;
 use evenkeel_core::engine::Engine;
 use evenkeel_core::engine::errors::{Open, Refusal, Stopped};
 use evenkeel_core::engine::nested::NestedMiss;
@@ -51,8 +52,10 @@ pub fn queued(
     let (mut req, mut source) = (asked.request.clone(), source_name(asked.source));
     let (mut reasons, mut floor, mut least) = (Vec::new(), false, Mib(0));
     let cmd = command_text(&opts.argv);
-    // Whether the run printed a waiting line, after which it ends with its summary.
+    // Whether the run printed a waiting line, after which it ends with its summary where memory is
+    // what it waited for.
     let mut said = false;
+    let by_memory = || engine.config().is_ok_and(|c| c.rule == Rule::Memory);
     loop {
         rec.attempt(u32::try_from(reasons.len()).unwrap_or(MAX_STOPS) + 1);
         let tick = req.restart.then(|| Shared::new(engine, &req.label));
@@ -92,7 +95,7 @@ pub fn queued(
         let killed = e.killed();
         let stop = e.measured.as_mut().filter(|_| killed);
         let Some(stopped) = stop.and_then(|m| m.stopped.take()) else {
-            if (said || !reasons.is_empty()) && !e.unlogged {
+            if (!reasons.is_empty() || said && by_memory()) && !e.unlogged {
                 summary(io, engine, asked, &e);
             }
             return e.status;

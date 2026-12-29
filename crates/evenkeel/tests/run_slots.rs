@@ -98,8 +98,9 @@ impl Scratch {
 
 /// Two heavy runs go on at once and the third waits until one ends, saying how many slots are
 /// taken; the status says the same, and when the third can expect to start once the runs ahead
-/// have typical times. Mutations: count a slot free at two holds; leave the slots out of the
-/// waiting line.
+/// have typical times. What the run's memory came to it does not say, since that decided nothing.
+/// Mutations: count a slot free at two holds; leave the slots out of the waiting line; end a run that
+/// waited for a slot with its memory.
 #[test]
 fn a_third_heavy_run_waits_for_a_slot() {
     let s = scratch("slots", "rule = \"slots\"");
@@ -136,6 +137,7 @@ fn a_third_heavy_run_waits_for_a_slot() {
     assert_eq!(a.finish(), 0);
     s.started("c");
     assert_eq!((b.finish(), c.finish()), (0, 0));
+    assert!(!c.stderr().contains("peaked at"), "{}", c.stderr());
 }
 
 /// A light run, one whose label's last runs were all short, takes no slot and waits for no one: it
