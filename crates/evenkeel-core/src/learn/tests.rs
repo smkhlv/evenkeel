@@ -26,7 +26,7 @@ const QUICK: u32 = 71;
 const FULL: u32 = 72;
 
 /// `n` runs of one label, one a minute: with the word [`FULL`] a run takes ten minutes and 4 GiB,
-/// with [`QUICK`] five seconds and 200 MiB. The label's own history cannot tell them apart.
+/// with [`QUICK`] five seconds and 200 MiB. The history of the label cannot tell them apart.
 fn log(n: usize) -> Vec<RunRecord> {
     let mut dice = Dice(0x2545_f491_4f6c_dd1d);
     let one = |i: usize| {
@@ -70,7 +70,7 @@ fn ask<'a>(label: &'a Label, words: &'a [u32], n: usize) -> Ask<'a> {
 }
 
 /// The model tells two commands of one label apart by their words, in time, in memory and in
-/// whether they are light, where the label's own history has them all as one. Mutation: a row
+/// whether they are light, where the history of the label has them all as one. Mutation: a row
 /// without the words of its command.
 #[test]
 fn the_words_tell_a_quick_run_from_a_full_one() {
@@ -103,7 +103,7 @@ fn the_words_tell_a_quick_run_from_a_full_one() {
 }
 
 /// Without enough runs there is no model, without enough heavy ones no bound for a light run,
-/// and without a measured memory no word on it: then the label's own history decides. Mutation:
+/// and without a measured memory no word on it: then history alone decides. Mutation:
 /// any of the three floors dropped.
 #[test]
 fn it_says_nothing_it_has_not_seen_enough_of() {
@@ -152,8 +152,9 @@ fn nothing_is_learned_from_the_future() {
     }
 }
 
-/// At most two of a hundred heavy runs lie under the bound, and a tie with it is not under it.
-/// Mutation: `SLIP` doubled, or the next larger value.
+/// At most two of a hundred heavy runs lie under the bound, and a tie with it is not under it; far
+/// above every short run there is no bound but the length of one. Mutations: `SLIP` doubled, or the next
+/// larger value; a bound that heavy runs alone set.
 #[test]
 fn the_bound_of_a_light_run() {
     let heavy = HEAVY_S.ln() + 1.0;
@@ -163,6 +164,7 @@ fn the_bound_of_a_light_run() {
     assert_eq!(said.iter().filter(|s| **s < under).count(), 2);
     assert_eq!(light_under(&said[..49], &y[..49]), None);
     assert!(light_under(&said[..50], &y[..50]).is_some());
+    assert_eq!(light_under(&said[20..], &y[20..]), Some(SHORT_S.ln()));
     // Each step is judged by the bound of the steps before it: the first by none.
     let past = let_past(&vec![-1.0; 500], &vec![heavy; 500]);
     assert_eq!(past.iter().filter(|p| **p).count(), 0);
@@ -220,8 +222,8 @@ fn a_model_survives_its_file() {
     }
 }
 
-/// The log teaches again once it has grown by some twenty runs or was rotated, not before; the
-/// label's own history does until then. Mutation: `outdated` that compares the other way.
+/// The log teaches again once it has grown by some twenty runs or was rotated, not before.
+/// Mutation: `outdated` that compares the other way.
 #[test]
 fn it_learns_when_there_is_something_new() {
     let s = Scratch::new();

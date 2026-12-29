@@ -401,7 +401,7 @@ const LEARN_USAGE: &str = "usage: evenkeel learn [--compare] [--json]
 Learns now from the recorded runs how long a command will take and whether it is
 light, which a run otherwise does by itself every twenty runs or so, and says how
 well that went on runs it had not seen. With --compare it tries each model on the
-same runs, and a label's own history beside them, and changes nothing.";
+same runs, with what history alone says beside them, and changes nothing.";
 
 const VERSION_USAGE: &str = "usage: evenkeel version
 

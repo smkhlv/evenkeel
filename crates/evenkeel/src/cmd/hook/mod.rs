@@ -8,7 +8,6 @@ mod rules;
 mod shapes;
 mod shell;
 
-use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -18,6 +17,7 @@ use evenkeel_core::config;
 use serde_json::{Value, json};
 
 use crate::exit::{ExitStatus, Io};
+use crate::launchers;
 use crate::support::said;
 use rules::Rules;
 use shapes::{Own, heavy};
@@ -192,8 +192,8 @@ impl Hook<'_> {
     }
 
     /// Where `evenkeel run --` goes in the command of `words`, when it is a heavy one: before its
-    /// program, past assignments and launchers, but before a `timeout`, which is to time the command and not
-    /// its wait.
+    /// program, past assignments and launchers, but before a launcher that belongs inside, such as
+    /// `timeout`.
     fn place(&self, line: &str, words: &[Word]) -> Option<Place> {
         let mut rest = words;
         let mut before = None;
@@ -204,30 +204,15 @@ impl Hook<'_> {
                 }
                 rest = after;
             }
-            let (program, after) = rest.split_first()?;
-            let name = Path::new(&program.text)
-                .file_name()
-                .and_then(OsStr::to_str)?;
-            let (values, others): (&[&str], bool) = match name {
-                "timeout" | "gtimeout" => (&["-k", "-s"], true),
-                _ => match LAUNCHERS.iter().find(|l| l.0 == name) {
-                    Some(&(_, values, others)) => (values, others),
-                    None => break,
-                },
+            let texts: Vec<&str> = rest.iter().map(|w| w.text.as_str()).collect();
+            let Some((launcher, own)) = launchers::first(&texts) else {
+                break;
             };
-            rest = after;
-            while let Some((w, after)) = rest.split_first().filter(|(w, _)| w.text.starts_with('-'))
-            {
-                let value = values.contains(&w.text.as_str());
-                if !value && !others {
-                    return None;
-                }
-                rest = after.get(usize::from(value)..)?;
+            // Under `env -u NAME` evenkeel may miss a variable of its own.
+            if launcher.outside || (launcher.name == "env" && own? > 1) {
+                before = before.or(rest.first().map(|w| w.at));
             }
-            if name.ends_with("timeout") {
-                before = before.or(Some(program.at));
-                rest = rest.get(1..)?; // how long
-            }
+            rest = rest.get(own?..)?;
         }
         let program = rest.first()?;
         let queued = heavy(rest, &self.own) && self.starts(&program.text);
@@ -243,24 +228,6 @@ struct Place {
     at: usize,
     program: usize,
 }
-
-/// Programs that run the command after them: the options that take the next word as their
-/// value, and whether others may stand there. Under one with an option that changes what it does, such as
-/// `command -v`, nothing is heavy.
-const LAUNCHERS: [(&str, &[&str], bool); 12] = [
-    ("nice", &["-n"], true),
-    ("caffeinate", &["-t", "-w"], true),
-    ("stdbuf", &["-i", "-o", "-e"], true),
-    ("time", &[], true),
-    ("arch", &["-arch"], true),
-    ("xcrun", &["--sdk", "-sdk"], false),
-    ("env", &[], false),
-    ("command", &[], false),
-    ("exec", &[], false),
-    ("nohup", &[], false),
-    ("noglob", &[], false),
-    ("nocorrect", &[], false),
-];
 
 /// Whether `w` assigns a variable: its name and the `=` stand in `line` unquoted.
 fn assigns(line: &str, w: &Word) -> bool {
@@ -353,7 +320,15 @@ mod tests {
                 "timeout -k 5 600 nice cargo test",
                 "@ timeout -k 5 600 nice cargo test",
             ),
-            ("xcrun xcodebuild build", "xcrun @ xcodebuild build"),
+            (
+                "nice xcrun xcodebuild build",
+                "nice @ xcrun xcodebuild build",
+            ),
+            ("arch -x86_64 make -j4", "@ arch -x86_64 make -j4"),
+            (
+                "A=1 env -u B C=1 cargo test",
+                "A=1 @ env -u B C=1 cargo test",
+            ),
             (
                 "echo $(cargo test 2>&1 | tail -1)",
                 "echo $(@ cargo test 2>&1 | tail -1)",

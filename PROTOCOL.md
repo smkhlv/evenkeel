@@ -1353,12 +1353,14 @@ one needs none, and one that asks for a held lock starts no sooner than that hol
 Past a hold or a ticket without a typical run time, nobody can tell. It informs the waiting client and
 `status`; no admission reads it.
 
-> **Implementation note.** The CLI calls a run light when its label has at least 5 counted runs among its
-> last 20 that measured their memory and its model expects a short and small run (section 20.2). While
-> there is no model that can say so, the run is light when the 90th percentiles of those runs' figures are
-> at most 30 s of run time and 2 GiB of memory (section 5.4). With `small` it is light also when those
-> percentiles are at most 1 GiB and one core, the run's `cpu_s` over its `ran_s` (section 20.1), however
-> long it takes, and every one of those runs measured its CPU time.
+> **Implementation note.** The CLI calls a run light when its label has at least 5 counted runs that
+> measured their memory and its model expects a short and small run (section 20.2). While there is no
+> model that can say so, runs of the same command alone tell: those of the label with the same `words`
+> (section 20.1), fewer than 48, that ended with 0 or took more than 30 s or 2 GiB, since a command that
+> failed soon says nothing of one that works. The run is light when there are at least 5 of them and the
+> 90th percentiles of the last 20 are at most 30 s of run time and 2 GiB of memory (section 5.4). With
+> `small` it is light also when those percentiles are at most 1 GiB and one core, a run's `cpu_s` over its
+> `ran_s`, however long it takes, and every one of those runs measured its CPU time.
 
 ### 12.7 Locks
 
@@ -1827,7 +1829,8 @@ of section 12 reads them.
 
 A **word** is hashed as 32 bits of SipHash-2-4 with the key of `log/words.key` (section 7.10): equal words
 have equal hashes on one machine, and without the key nobody can look a word up in a list of likely ones.
-The first word is `dir:` and the working directory below the worktree. The others are the arguments, each
+The first word is `dir:` and the working directory below the worktree. The others are those of the command,
+without the programs before it that only launch it, such as `timeout 600`, and their options: its arguments, each
 split at its spaces and stripped of the quotes, brackets and separators around it, so that a script passed
 to a shell gives the words of its commands. A path from the root, also as an option's value, counts as its
 last element, so that a command has the same words in every worktree.
@@ -1843,9 +1846,9 @@ and worktree took, how long ago the last was, and how many runs go on beside it.
 that had not ended by then.
 
 - **What it says.** A run is light when its foretold run time is under a bound, and nine of ten runs with
-  such a forecast stay under 2 GiB. The bound is the largest that lets at most 2 % of the runs of 2 min
-  or more past, judged by forecasts of runs the model had not seen; with fewer than 50 such runs there is
-  none, and the label's own history decides (section 12.6). Under the slots rule the foretold run time is
+  such a forecast stay under 2 GiB. The bound is 30 s, or less when more than 2 % of the runs of 2 min or
+  more would then have gone past, judged by forecasts of runs the model had not seen; with fewer than 50
+  such runs there is none, and history decides alone (section 12.6). Under the slots rule the foretold run time is
   the request's `typical_s`. What a run reserves it does not change. It is not asked about a label with no
   counted run: what it said would be the time of other commands.
 - **When it learns.** At the end of a run, after its slot is free and its line written, when the log has
@@ -2238,7 +2241,7 @@ memory frees up. Had a red round come, it would list a run that arrived after 12
 | tick | every 2 s while the command runs; one machine sample per period |
 | stored sample | the period's below 1.5 s; fresh up to 6 s; a gap above 6 s or a 1 s clock skew |
 | restart | gives up after 3 stops; margin `max(256 MiB, need / 10)` |
-| light run (CLI) | from 5 counted runs: at most 30 s and 2 GiB; with `small` at most one core and 1 GiB (section 12.6) |
+| light run (CLI) | from 5 runs of the same command: at most 30 s and 2 GiB; with `small` at most one core and 1 GiB (section 12.6) |
 | locks | at most 4 a run, names of at most 32 bytes |
 | stop floor | 1 024 MiB of headroom a stop round frees (section 23.5) |
 | stall share smoothing | time constant 10 s (`stall_ewma`) |

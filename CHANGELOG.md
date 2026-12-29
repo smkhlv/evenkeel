@@ -47,6 +47,8 @@ changed before that is in its own
 - The process that waits for its turn or watches a run gives up a queue whose lock a stopped client holds for 120 s.
 - **A run inside another's command** is recognised also when the command cleared its environment, and when a build daemon
   started it for the command. Before, it waited for the slot of the run that waited for it.
+- The label that a command gets by itself, and what the model knows it by, are those of the command that launchers run,
+  also when they have options: `timeout -k 5 600 make` is `make`. Homebrew's `gtimeout` counts too.
 - A command starts as from a shell: what the caller has at descriptor 3, such as the job server of `make -j`, stays there; a
   relative entry of `PATH` counts; and a script without a `#!` line runs in `/bin/sh`.
 

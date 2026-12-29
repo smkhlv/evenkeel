@@ -8,7 +8,7 @@ At most two **heavy** commands run at once, and the rest wait their turn, first 
 default; `slots` changes it.
 
 - **A light command takes no slot and waits for nobody.** Light means that evenkeel expects it to be short and
-  small ([how it knows](#how-it-learns)). A command it has seen fewer than 5 times is heavy.
+  small ([how it knows](#how-it-learns)). A command it does not know is heavy.
 - **Nothing heavy starts beside another heavy command while macOS calls the memory pressure critical.** With no
   slot taken the next one starts whatever the memory is, so the queue never stands still.
 - **Free memory decides nothing else.** On the Mac this was built for, 1.9 to 3.6 GB were free at every look,
@@ -74,16 +74,22 @@ project on it, and takes effect with the next command.
 Every run leaves a line in a log: how long it waited and ran, its memory and CPU time, what else went on. From the
 latest 5,000 lines a small linear model learns, on this machine and in under half a second, how long a command
 will take. It goes by the command's label and words, its worktree, how long it took there before, and what runs
-beside it.
+beside it. A launcher before a command makes no difference: `timeout 600 cargo test` is `cargo test`.
 
 Two things use the forecast: who is light, and the times that `evenkeel status` and `evenkeel estimate` give. It
 does not decide who goes first among heavy commands. Replayed on one Mac's history, knowing every length exactly would
 bring their results 19 to 38 % sooner, but an order by the model's forecasts brought them between 1 % sooner and 5 %
 later. The model tells short from long well, and long from longer badly.
 
-**Calling a long command light is the costly mistake**, so the bound for "light" is set on runs the model had not
-seen: at most 2 % of those that took two minutes or more may get past it. Until there are 300 runs, 50 of them
-that long, a command is light when nine of ten of its latest runs took under 30 seconds and 2 GB.
+**Calling a long command light is the costly mistake**, so "light" has two bounds. A command must be expected to
+take under 30 seconds. And the model is tried on runs it had not seen: if more than 2 % of those that took two
+minutes or more would have got past, the bound goes down until they would not. Now and then one still does, and
+runs beside the two.
+
+Until there are 300 runs, 50 of them that long, history decides alone, and more strictly. A command is light when
+it has worked at least 5 times with the very same words, and nine of ten of those runs took under 30 seconds and
+2 GB. Five quick runs of `cargo test -p one` say nothing of `cargo test`, and five that did not compile say nothing
+at all.
 
 Once a week boosted trees and a small neural network are tried beside the linear model on the same runs. One that
 is better three times in a row takes over. `evenkeel learn --compare` shows where they stand. On one Mac's history
@@ -91,7 +97,7 @@ of 15,051 builds and test runs, 2,000 of them foretold from the 5,000 before:
 
 | | Half of the forecasts are within | Runs under 30 s let past | Runs of 2 min and more let past |
 |---|---|---|---|
-| The command's own history | 2.3 times | 1 % | 0 % |
+| History alone | 2.3 times | 0 % | 0 % |
 | Linear model | 2.1 times | 31 % | 1 % |
 | Boosted trees | 2.0 times | 39 % | 2 % |
 | Neural network | 2.0 times | 36 % | 1 % |

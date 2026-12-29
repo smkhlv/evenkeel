@@ -1,7 +1,6 @@
 //! A run's options made into its request: the label, the need and where it came from, and whether a
 //! stop may reach the command.
 
-use std::ffi::OsString;
 use std::path::Path;
 
 use evenkeel_core::config::{self, Paths, Rule};
@@ -82,11 +81,18 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
     let rule = paths.and_then(|p| config::read(p).ok()).map(|c| c.rule);
     let light = match rule.unwrap_or_default() {
         Rule::Slots(s) => {
+            let key = store.and_then(Store::known_words_key);
+            let dir = std::env::current_dir().ok();
+            let words = key
+                .zip(dir)
+                .map(|(k, d)| context::words(&k, &d, &opts.argv));
+            let (words, tree) = words.unwrap_or_default();
             // Of a label with no run behind it a model tells the time of others.
-            let store = store.filter(|_| labelled && stats.runs > 0);
-            let told = store.and_then(|s| foretold(s, &label, &opts.argv, &runs));
+            let store = store.filter(|_| labelled && stats.runs > 0 && !words.is_empty());
+            let told = store.and_then(|s| foretold(s, &label, (&words, tree), &runs));
             typical_s = told.map_or(typical_s, |t| t.ran_s.ceil() as u64);
-            runstats::light(&stats, told.and_then(|t| t.light), s.small)
+            let same = runstats::of_command(&label, &words, &runs);
+            runstats::light(&stats, &same, told.and_then(|t| t.light), s.small)
         }
         Rule::Memory => false,
     };
@@ -110,19 +116,18 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
     }
 }
 
-/// What the model says of the run `argv` of `label`, whose past `runs` are: nothing before there is a
-/// model.
+/// What the model says of the command of the hashed `words`, in the worktree `tree`, of `label`, whose
+/// past `runs` are: nothing before there is a model.
 fn foretold(
     store: &Store,
     label: &Label,
-    argv: &[OsString],
+    (words, tree): (&[u32], Option<u32>),
     runs: &[RunRecord],
 ) -> Option<Forecast> {
-    let (model, key) = (store.read_model()?, store.known_words_key()?);
-    let (words, tree) = context::words(&key, &std::env::current_dir().ok()?, argv);
+    let model = store.read_model()?;
     let ask = Ask {
         label,
-        words: &words,
+        words,
         tree,
         now: RealClock.now().wall,
         live: store.names(layout::Entry::Holds).map_or(0, |n| n.len()),

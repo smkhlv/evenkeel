@@ -7,6 +7,7 @@
     clippy::cast_sign_loss
 )]
 
+use crate::context::MAX_WORDS;
 use crate::spec::{Kib, Label, Mib};
 use crate::state::tail::{TAIL_FACTOR_DEN, TAIL_FACTOR_NUM, TAIL_MAX_WINDOW_S, TAIL_MIN_WINDOWS};
 use crate::store::runlog::RunRecord;
@@ -17,7 +18,8 @@ pub(crate) const WINDOW_RUNS: usize = 20;
 const SUSTAIN_CAP: Kib = Kib(1 << 20);
 /// How many runs of a window must report their CPU time before the label has a typical one.
 const MIN_CPU_RUNS: usize = 10;
-/// How many counted runs a label needs before its next one can be light.
+/// How many runs say that the next one is light, and how many counted ones its label needs for a model
+/// to say it.
 pub(crate) const MIN_LIGHT_RUNS: usize = 5;
 /// A short run: over within so many seconds, and at most so large at its peak.
 pub const SHORT_S: f64 = 30.0;
@@ -53,9 +55,27 @@ pub(crate) fn counted(r: &RunRecord) -> bool {
     !r.label.as_bytes().is_empty() && r.fail_open.is_empty() && r.stops == 0
 }
 
+/// Whether `r` says how long the same command will take another time. One that failed soon, such as
+/// a test run that did not compile, says nothing; a long or a large one does, however it ended. A command
+/// whose words are not known, or fill the line so that some may be missing, is the same as no other.
+pub(crate) fn tells(r: &RunRecord) -> bool {
+    let large = |k: Kib| k.0 > SHORT_PEAK.0 * 1024;
+    let known = (1..MAX_WORDS).contains(&r.ctx.words.len());
+    known && (r.exit == 0 || r.ran_s > SHORT_S || r.mem_peak_kib.is_some_and(large))
+}
+
 /// The counted runs of `label` in `runs`, whatever order the log has them in.
 pub fn of(label: &Label, runs: &[RunRecord]) -> LabelStats {
-    let counted = runs.iter().filter(|r| r.label == *label && counted(r));
+    latest(label, runs, |_| true)
+}
+
+/// Those of them that were the command of the hashed `words` and tell of it.
+pub fn of_command(label: &Label, words: &[u32], runs: &[RunRecord]) -> LabelStats {
+    latest(label, runs, |r| r.ctx.words == words && tells(r))
+}
+
+fn latest(label: &Label, runs: &[RunRecord], which: impl Fn(&RunRecord) -> bool) -> LabelStats {
+    let counted = (runs.iter()).filter(|r| r.label == *label && counted(r) && which(r));
     let mut rs: Vec<RunRecord> = counted.cloned().collect();
     rs.sort_by_key(|r| r.time_ns);
     let n = rs.len();
@@ -121,20 +141,28 @@ pub fn typical_s(stats: &LabelStats) -> Option<u64> {
     p90(&ran).map(|s| whole_up(s).max(1))
 }
 
-/// Whether the label's next run is light (PROTOCOL.md section 12.6): a short one, or with `small` one
-/// that uses little of the machine however long it takes. That a run is short `foretold` says, when
-/// a model knows; else, as the rest, the 90th percentile of each figure over the label's window, the
-/// largest of ten or fewer. A label with few counted runs, or none that measured its memory, is not
-/// known, and unknown is not light.
-pub fn light(stats: &LabelStats, foretold: Option<bool>, small: bool) -> bool {
-    let Some(peak) = peak_need_of(stats).filter(|_| stats.window.len() >= MIN_LIGHT_RUNS) else {
-        return false;
+/// Whether the next run of a command is light (PROTOCOL.md section 12.6): a short one, or with `small`
+/// one that uses little of the machine however long it takes. That it is short `foretold` says, when a
+/// model knows and has seen enough of its `label`; else, as the rest, the 90th percentile of each figure
+/// over the runs of the same `command`, the largest of ten or fewer: other commands under the label
+/// say nothing of this one. What has run a few times only, or never measured its memory, is not known,
+/// and unknown is not light.
+pub fn light(
+    label: &LabelStats,
+    command: &LabelStats,
+    foretold: Option<bool>,
+    small: bool,
+) -> bool {
+    let known = |s: &LabelStats| peak_need_of(s).filter(|_| s.window.len() >= MIN_LIGHT_RUNS);
+    let foretold = foretold.filter(|_| known(label).is_some());
+    let Some(peak) = known(command) else {
+        return foretold == Some(true);
     };
     let within = |figures: Vec<f64>, most: f64| p90(&figures).is_some_and(|f| f <= most);
-    let ran = sorted(stats.window.iter().map(|r| r.ran_s));
+    let ran = sorted(command.window.iter().map(|r| r.ran_s));
     let cores = |r: &RunRecord| Some(r.ctx.cpu_s? / r.ran_s.max(1.0));
-    let busy = sorted(stats.window.iter().filter_map(cores));
-    let every = busy.len() == stats.window.len();
+    let busy = sorted(command.window.iter().filter_map(cores));
+    let every = busy.len() == command.window.len();
     foretold.unwrap_or(peak <= SHORT_PEAK && within(ran, SHORT_S))
         || (small && every && peak <= SMALL_PEAK && within(busy, SMALL_CORES))
 }
@@ -282,7 +310,52 @@ mod tests {
         all.remove(0)
     }
 
-    /// What is light: a label with at least five counted runs, nine of ten of them over within 30 s
+    /// What tells of a command: at least five runs with its very words, wherever the label's window ends,
+    /// that ended well; a failure within 30 s and 2 GiB says nothing, a longer or a larger one counts
+    /// against it. A model needs five runs of the label alone. Mutations: take every run of the label;
+    /// count what failed soon; leave out what failed late.
+    #[test]
+    fn what_tells_of_a_command() {
+        const G2: u64 = 2 * G;
+        let go = |i: i64, words: &[u32], exit: i32, ran_s: f64, peak: u64| {
+            at(i, |r| {
+                (r.ctx.words, r.exit, r.ran_s) = (words.to_vec(), exit, ran_s);
+                r.mem_peak_kib = Some(Kib(peak));
+            })
+        };
+        let good = |n: i64| (0..n).map(move |i| go(i, &[1, 2], 0, 5.0, G));
+        let is = |runs: &[RunRecord], words: &[u32], foretold| {
+            let l = label("x");
+            light(&of(&l, runs), &of_command(&l, words, runs), foretold, false)
+        };
+        let five: Vec<RunRecord> = good(5).collect();
+        assert!(is(&five, &[1, 2], None));
+        assert!(!is(&five, &[1, 3], None) && !is(&five, &[], None));
+        assert!(is(&five, &[1, 3], Some(true)) && !is(&five, &[1, 2], Some(false)));
+        assert!(!is(&five[..4], &[1, 2], Some(true)));
+        // Twenty runs of others since, or as many failures at once, change nothing.
+        for (words, exit) in [(&[7, 7][..], 0), (&[1, 2], 1)] {
+            let since = (5..25).map(|i| go(i, words, exit, 5.0, G));
+            let runs: Vec<RunRecord> = good(5).chain(since).collect();
+            assert!(is(&runs, &[1, 2], None), "{words:?} {exit}");
+        }
+        let failed: Vec<RunRecord> = (0..9).map(|i| go(i, &[1, 2], 1, 5.0, G)).collect();
+        assert!(!is(&failed, &[1, 2], None));
+        for late in [
+            go(6, &[1, 2], 101, 31.0, G),
+            go(6, &[1, 2], 101, 5.0, G2 + 1),
+        ] {
+            let runs: Vec<RunRecord> = good(5).chain([late]).collect();
+            assert!(!is(&runs, &[1, 2], None));
+        }
+        let unknown: Vec<RunRecord> = (0..5).map(|i| go(i, &[], 0, 5.0, G)).collect();
+        assert!(!is(&unknown, &[], None));
+        let long = [3; MAX_WORDS];
+        let cut: Vec<RunRecord> = (0..5).map(|i| go(i, &long, 0, 5.0, G)).collect();
+        assert!(!is(&cut, &long, None));
+    }
+
+    /// What is light: a command with at least five such runs, nine of ten of them over within 30 s
     /// and 2 GiB, or with `small` within a core and 1 GiB however long; one long run among eleven
     /// is not enough to be heavy, two are. A run that measured no memory or no CPU time is not known.
     /// Mutations: ask for four runs; judge by the median; take an unmeasured run for a small one.
@@ -380,7 +453,10 @@ mod tests {
         ];
         for (name, stats, plain, small) in rows {
             assert_eq!(
-                (light(&stats, None, false), light(&stats, None, true)),
+                (
+                    light(&stats, &stats, None, false),
+                    light(&stats, &stats, None, true)
+                ),
                 (plain, small),
                 "{name}"
             );

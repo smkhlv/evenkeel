@@ -12,6 +12,8 @@ pub struct Seen {
     pub label: u32,
     pub tree: Option<u32>,
     pub words: Vec<u32>,
+    /// Whether it says how long the same command will take another time.
+    pub tells: bool,
     /// What is to be foretold of it, as a logarithm; a run that is about to start has none.
     pub value: f64,
 }

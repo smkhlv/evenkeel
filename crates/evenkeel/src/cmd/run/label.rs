@@ -9,20 +9,10 @@ use std::time::Duration;
 use evenkeel_core::spec::Label;
 use evenkeel_sys::spawn::{Input, Output};
 
-use crate::support;
+use crate::{launchers, support};
 
 /// How many words a shape has at most, the program's included.
 const SHAPE_WORDS: usize = 3;
-/// Programs that run the command given after their own arguments: a shape is that command's.
-const LAUNCHERS: [&[u8]; 7] = [
-    b"caffeinate",
-    b"env",
-    b"nice",
-    b"nohup",
-    b"stdbuf",
-    b"time",
-    b"timeout",
-];
 /// The longest `git` may take: a hung one costs the run at most this.
 const GIT_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -46,39 +36,16 @@ fn base(arg: &[u8]) -> &[u8] {
     name.map_or(arg, OsStr::as_bytes)
 }
 
-/// The command a launcher in `argv[0]` runs: from the first argument after it that neither
-/// starts with a digit nor holds `=`, taken again while that command is itself a launcher. It is
-/// `argv`, the launcher's own name kept, when an empty argument or one that starts with `-`
-/// comes first, since an option's value cannot be told from a command, or when none follows.
-fn wrapped(mut argv: &[OsString]) -> &[OsString] {
-    while let Some((first, rest)) = argv.split_first()
-        && LAUNCHERS.contains(&base(first.as_bytes()))
-    {
-        let skipped = |a: &&OsString| {
-            let a = a.as_bytes();
-            a.first()
-                .is_some_and(|&c| c != b'-' && (c.is_ascii_digit() || a.contains(&b'=')))
-        };
-        let after = rest.iter().position(|a| !skipped(&a));
-        let Some(at) = after.filter(|&i| rest.get(i).is_some_and(|a| !option(a))) else {
-            break;
-        };
-        argv = rest.get(at..).unwrap_or_default();
-    }
-    argv
-}
-
 /// An empty argument, or one that starts with `-`.
 fn option(a: &OsString) -> bool {
     a.as_bytes().first().is_none_or(|&c| c == b'-')
 }
 
-/// The base name of the program, or of the command a launcher runs, and its leading word-like
+/// The base name of the program, or of the command its launchers run, and its leading word-like
 /// arguments, `SHAPE_WORDS` in all at most: it stops at the first that starts with `-` or a digit,
 /// or holds `/`, `=` or `.`.
 fn shape(argv: &[OsString]) -> Vec<u8> {
-    let argv = wrapped(argv);
-    let Some((program, args)) = argv.split_first() else {
+    let Some((program, args)) = launchers::command(argv).split_first() else {
         return Vec::new();
     };
     let wordlike = |a: &&OsString| {
@@ -145,14 +112,12 @@ mod tests {
         String::from_utf8(shape(&argv)).unwrap()
     }
 
-    /// The shapes. A launcher's shape is its command's, past the launcher's numbers
-    /// and assignments; an option or an empty argument before the command keeps the launcher's
-    /// name. Mutations: drop a name from the launchers, and its row gives that name; skip no
-    /// digit, and the `timeout 10m` row gives `10m npx jest`; stop after one launcher, and the
-    /// `env A=1 timeout` row gives `timeout`; match `argv[0]` rather than its base name, and the
-    /// `/usr/bin/time` row gives `time make all`.
+    /// The shapes: the program's name and the words after it, up to an option, a number, a path
+    /// or an assignment, of the command that the launchers before it run; one whose command cannot be
+    /// told keeps its own name, and the log gets no word that may be a secret. Mutations: take the
+    /// shape of `argv` itself; take the words after an option.
     #[test]
-    fn shapes_as_go_took_them() {
+    fn the_shape_of_a_command() {
         let rows = [
             ("go test ./...", "go test"),
             ("npm run test:unit", "npm run test:unit"),
@@ -174,12 +139,12 @@ mod tests {
             ("timeout 10m ./scripts/x.sh", "x.sh"),
             ("env A=1 timeout 10m npm run check", "npm run check"),
             ("/usr/bin/time make all", "make all"),
-            ("nice -n 10 make", "nice"),
-            ("timeout -k 5 10m make", "timeout"),
+            ("nice -n 10 make", "make"),
+            ("timeout -k 5 10m make", "make"),
             ("env -i PATH=/bin make", "env"),
             ("env -S deploy_--token_hunter2 x", "env"),
-            ("time -p make", "time"),
-            ("timeout --signal=KILL 10m make", "timeout"),
+            ("time -p make", "make"),
+            ("gtimeout --signal KILL 10m make", "make"),
             ("timeout 5 /opt/a=b/run", "timeout"),
             ("env", "env"),
             ("env A=1 timeout 10m", "timeout"),

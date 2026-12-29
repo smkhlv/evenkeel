@@ -117,10 +117,18 @@ fn a_light_run_without_a_queue_waits_only_for_a_lock() {
     let made = std::fs::DirBuilder::new().mode(0o700).create(s.state());
     made.unwrap();
     std::fs::write(s.state().join("config.toml"), "[queue]\nrule = \"slots\"\n").unwrap();
+    let clear = || {
+        for left in ["quick.on", "quick.end"] {
+            std::fs::remove_file(s.0.join(left)).unwrap();
+        }
+    };
     for _ in 0..5 {
-        let mut warm = s.command();
-        warm.args(["run", "--label", "quick", "--", "sleep", "0.05"]);
-        assert!(warm.status().unwrap().success());
+        let warm = s.job("quick", &[]);
+        s.started("quick");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(warm.finish(), 0);
+        drop(warm); // it leaves the file that ends its command
+        clear();
     }
     // A directory nobody can write to takes no ticket.
     mode(&s.state().join("queue"), 0o500);
@@ -132,9 +140,7 @@ fn a_light_run_without_a_queue_waits_only_for_a_lock() {
     let said = quick.stderr();
     assert!(!said.contains("waiting"), "{said}");
     assert!(said.contains("running unbudgeted"), "{said}");
-    for left in ["quick.on", "quick.end"] {
-        std::fs::remove_file(s.0.join(left)).unwrap();
-    }
+    clear();
     let phone = s.job("quick", &["--lock", "phone"]);
     until("the line", || !phone.stderr().is_empty());
     s.stays("quick");

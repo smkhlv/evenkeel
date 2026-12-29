@@ -101,7 +101,7 @@ pub struct Score {
     pub slipped: f64,
 }
 
-/// The ways compared on the latest runs: a label's own history, then the models.
+/// The ways compared on the latest runs: history alone, then the models.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comparison {
     /// How many runs were foretold, and how many the last fits learned from.
@@ -230,6 +230,7 @@ fn seen(runs: &[RunRecord], value: impl Fn(&RunRecord) -> Option<f64>) -> Vec<Se
             label: word(&r.label),
             tree: r.ctx.tree,
             words: r.ctx.words.clone(),
+            tells: runstats::tells(r),
             value: value(r)?,
         })
     };
@@ -277,8 +278,8 @@ fn ahead(kind: Kind, rows: &[Row], y: &[f64], from: usize) -> Option<Vec<f64>> {
         .filter(|s| s.iter().all(|v| v.is_finite()))
 }
 
-/// The value under which a run counts as light: at most [`SLIP`] of the heavy runs among `y` were
-/// foretold less. `None` with too few of them to say.
+/// The value under which a run counts as light: that of a short one, or a lower one when more than
+/// [`SLIP`] of the heavy runs among `y` were foretold less. `None` with too few of them to say.
 fn light_under(said: &[f64], y: &[f64]) -> Option<f64> {
     let heavy = said.iter().zip(y).filter(|(_, y)| **y >= HEAVY_S.ln());
     let mut heavy: Vec<f64> = heavy.map(|(s, _)| *s).collect();
@@ -286,8 +287,8 @@ fn light_under(said: &[f64], y: &[f64]) -> Option<f64> {
     let at = (heavy.len() as f64 * SLIP) as usize;
     heavy
         .get(at)
-        .copied()
         .filter(|_| heavy.len() >= LEAST_HEAVY)
+        .map(|v| v.min(SHORT_S.ln()))
 }
 
 /// Tries `kind` on the rows from `from` on: what it said of each from the rows before it, and how
@@ -339,7 +340,7 @@ fn let_past(said: &[f64], y: &[f64]) -> Vec<bool> {
     said.chunks(step).enumerate().flat_map(one).collect()
 }
 
-/// Compares the models and a label's own history on the latest third of `runs`, foretold by
+/// Compares the models and history alone on the latest third of `runs`, foretold by
 /// fits from the runs before them. `None` when there are too few runs.
 pub fn compare(runs: &[RunRecord]) -> Option<Comparison> {
     let seen = seen(runs, time_of);
@@ -363,17 +364,21 @@ pub fn compare(runs: &[RunRecord]) -> Option<Comparison> {
     })
 }
 
-/// What the history of its label alone says of each of `seen` from `from` on: the middle of its
-/// latest runs, and that it is light when nine of ten of them were short.
+/// What history alone says of each of `seen` from `from` on: the middle of its label's latest runs,
+/// and that it is light when nine of ten of those with its very words were short.
 fn by_history(seen: &[Seen], from: usize) -> (Vec<f64>, Vec<bool>) {
     let of = |(i, r): (usize, &Seen)| {
-        let before = seen.get(..i).unwrap_or_default().iter().rev();
-        let ended = before.filter(|b| b.label == r.label && b.end <= r.start);
-        let latest: Vec<f64> = ended.take(runstats::WINDOW_RUNS).map(|b| b.value).collect();
-        let known = latest.len() >= runstats::MIN_LIGHT_RUNS;
-        let high = runstats::p90_of(latest.iter().copied());
+        let latest = |which: &dyn Fn(&&Seen) -> bool| -> Vec<f64> {
+            let before = seen.get(..i).unwrap_or_default().iter().rev();
+            let ended = before.filter(|b| b.label == r.label && b.end <= r.start);
+            let which = ended.filter(which).take(runstats::WINDOW_RUNS);
+            which.map(|b| b.value).collect()
+        };
+        let same = latest(&|b| b.tells && b.words == r.words);
+        let known = same.len() >= runstats::MIN_LIGHT_RUNS;
+        let high = runstats::p90_of(same.iter().copied());
         (
-            rows::median(&latest).unwrap_or(SHORT_S.ln()),
+            rows::median(&latest(&|_| true)).unwrap_or(SHORT_S.ln()),
             known && high.is_some_and(|h| h <= SHORT_S.ln()),
         )
     };
@@ -437,6 +442,7 @@ impl Model {
                 label: word(ask.label),
                 tree: ask.tree,
                 words: ask.words.to_vec(),
+                tells: false,
                 value: unknown,
             };
             Some(fit(&history.row(&run, ask.live))).filter(|v| v.is_finite())
@@ -493,8 +499,8 @@ impl Comparison {
 }
 
 impl Store {
-    /// The model in `log/model.json`; `None` when there is none, or none that can be used: then a
-    /// label's own history decides alone.
+    /// The model in `log/model.json`; `None` when there is none, or none that can be used: then
+    /// history decides alone.
     pub fn read_model(&self) -> Option<Model> {
         let read = self.read_entry(Entry::Log, OsStr::new(FILE), MAX_FILE);
         let body = read.ok()?.1;

@@ -88,12 +88,17 @@ impl Scratch {
         (text, doc)
     }
 
-    /// Runs `true` as `label` as often as makes the label's next run light.
+    /// Runs the job `label` as often as makes its next run light.
     fn short(&self, label: &str) {
         for _ in 0..5 {
-            let mut cmd = self.command();
-            cmd.args(["run", "--label", label, "--", "sleep", "0.05"]);
-            assert!(cmd.status().unwrap().success());
+            let run = self.job(label, &[]);
+            self.started(label);
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(run.finish(), 0);
+            drop(run); // it leaves the file that ends its command
+            for left in ["on", "end"] {
+                std::fs::remove_file(self.0.join(format!("{label}.{left}"))).unwrap();
+            }
         }
     }
 }
@@ -142,9 +147,10 @@ fn a_third_heavy_run_waits_for_a_slot() {
     assert!(!c.stderr().contains("peaked at"), "{}", c.stderr());
 }
 
-/// A light run, one whose label's last runs were all short, takes no slot and waits for no one: it
-/// starts beside two heavy runs and past a waiting one, which goes on waiting. Mutations: count a
-/// light hold as a taken slot; make the light run wait behind the head.
+/// A light run, one of a command whose last runs were all short, takes no slot and waits for no one:
+/// it starts beside a heavy run and past a waiting one, which goes on waiting. A time limit does not
+/// make it another command; another command under its label is heavy. Mutations: count a light hold as a
+/// taken slot; make the light run wait behind the head; judge by the label.
 #[test]
 fn a_light_run_takes_no_slot_and_waits_for_no_one() {
     let s = scratch("light", "slots = 1");
@@ -161,6 +167,16 @@ fn a_light_run_takes_no_slot_and_waits_for_no_one() {
     let light = |l: &str| holds.iter().find(|h| h["label"] == l).map(|h| &h["light"]);
     let want = (Some(&Value::from(true)), Some(&Value::from(false)));
     assert_eq!((light("lint"), light("heavy")), want);
+    let asked = |argv: &[&str]| {
+        let mut cmd = s.command();
+        cmd.args(["estimate", "--json", "--label", "lint", "--"]);
+        let out = cmd.args(argv).current_dir(&s.0).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["light"] == true
+    };
+    let script = "touch lint.on; while test -e lint.on && ! test -e lint.end; do sleep 0.02; done";
+    let same = ["timeout", "-k", "5", "60", "/bin/sh", "-c", script];
+    let got = [&same[4..], &same, &["/bin/sh", "-c", "sleep 600"]].map(asked);
+    assert_eq!(got, [true, true, false]);
     s.stays("next");
     assert_eq!(heavy.finish(), 0);
     s.started("next");
@@ -320,8 +336,24 @@ enum Fate {
 fn a_crowd_keeps_to_the_slots_and_the_locks() {
     use Fate::{GivesUp, Killed, KilledRunning, Lives};
     let s = scratch("crowd", "rule = \"slots\"\nslots = 2");
-    s.short("light");
     let ms = Duration::from_millis;
+    let run = |n: &str, label: &str, options: &[&str], lasts: Duration| {
+        let mut cmd = s.command();
+        cmd.args(["run", "--label", label]).args(options);
+        cmd.args(["--", "/bin/sh", "-c"]);
+        cmd.arg("echo \"+ $N\" >> lines; sleep $LASTS; echo \"- $N\" >> lines");
+        cmd.env("N", n)
+            .env("LASTS", lasts.as_secs_f64().to_string());
+        cmd.current_dir(&s.0)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    };
+    for _ in 0..5 {
+        let warm = run("0", "light", &[], ms(50)).status();
+        assert!(warm.unwrap().success());
+    }
+    std::fs::remove_file(s.0.join("lines")).unwrap();
     // Locks, whether it is light, when it starts, how long its command runs, and its fate.
     let crowd = [
         ("", false, 0, 300, Lives),
@@ -353,21 +385,16 @@ fn a_crowd_keeps_to_the_slots_and_the_locks() {
             } else {
                 format!("heavy{n}")
             };
-            let mut cmd = s.command();
-            cmd.args(["run", "--label", &label]);
+            let mut options = Vec::new();
             for lock in locks.split(',').filter(|l| !l.is_empty()) {
-                cmd.args(["--lock", lock]);
+                options.extend(["--lock", lock]);
             }
             if fate == GivesUp {
-                cmd.args(["--timeout", "1s"]);
+                options.extend(["--timeout", "1s"]);
             }
-            let script = "echo \"+ $0\" >> lines; sleep $1; echo \"- $0\" >> lines";
-            let lasts = ms(lasts).as_secs_f64().to_string();
-            cmd.args(["--", "/bin/sh", "-c", script, &n.to_string(), &lasts]);
-            cmd.current_dir(&s.0)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null());
-            let mut child = cmd.spawn().unwrap();
+            let mut child = run(&n.to_string(), &label, &options, ms(lasts))
+                .spawn()
+                .unwrap();
             match fate {
                 Lives | GivesUp => {}
                 Killed(after) => std::thread::sleep(after),
@@ -428,20 +455,20 @@ fn a_crowd_keeps_to_the_slots_and_the_locks() {
 }
 
 /// Once there is a model, the words of a command say whether it is light and how long it will take,
-/// where the history of its label has quick and long runs as one. The first run that ends learns from
-/// the log by itself. Mutations: no `learn` at a run's end; `light` that never asks the model; the
-/// model asked about a label it has seen no run of.
+/// also when it never ran with all of them before, of which history says nothing. The first run that
+/// ends learns from the log by itself. Mutations: no `learn` at a run's end; `light` that never asks the
+/// model; the model asked about a label it has seen no run of.
 #[test]
 fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
     let s = scratch("model", "rule = \"slots\"");
     let script = "touch t.on; while test -e t.on && ! test -e t.end; do sleep 0.02; done";
-    let argv = |word: &str| ["/bin/sh", "-c", script, word].map(OsString::from);
+    let argv =
+        |word: &str, n: i64| ["/bin/sh", "-c", script, word, &n.to_string()].map(OsString::from);
     let store = s.store();
-    let words = |word: &str| {
+    let words = |word: &str, n: i64| {
         let key = store.words_key().unwrap();
-        key.words(s.0.file_name().unwrap(), &argv(word))
+        key.words(s.0.file_name().unwrap(), &argv(word, n))
     };
-    let (quick, full) = (words("quick"), words("full"));
     let hour_ago = WallNs(wall_ns() - 3_600_000_000_000);
     for i in 0..400 {
         let long = i % 3 == 0;
@@ -451,17 +478,17 @@ fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
             ran_s: if long { 600.0 } else { 5.0 },
             mem_peak_kib: Some(Kib(if long { 3 << 20 } else { 200 << 10 })),
             ctx: Context {
-                words: if long { full.clone() } else { quick.clone() },
+                words: words(if long { "full" } else { "quick" }, i),
                 ..Context::default()
             },
             ..RunRecord::default()
         };
         store.append_run(&run).ok().unwrap();
     }
-    let start = |word: &str| {
+    let start = |word: &str, n: i64| {
         let _ = std::fs::remove_file(s.0.join("t.end"));
         let mut cmd = s.command();
-        cmd.args(["run", "--label", "t", "--"]).args(argv(word));
+        cmd.args(["run", "--label", "t", "--"]).args(argv(word, n));
         let child = cmd.current_dir(&s.0).stdin(Stdio::null()).spawn();
         let mut hold = None;
         until("the hold", || {
@@ -473,18 +500,19 @@ fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
         let hold = hold.unwrap().1;
         (hold.light, hold.typical_s)
     };
-    // The label's own history: one run in three was long.
-    assert_eq!(start("quick"), (false, 600));
+    // The label's own history: one run in three was long, and none was this command.
+    assert_eq!(start("quick", 1000), (false, 600));
     assert!(s.state().join("log/model.json").exists());
-    let (light, typical_s) = start("quick");
+    let (light, typical_s) = start("quick", 1001);
     assert!(light && typical_s < 20, "{light} {typical_s}");
-    let (light, typical_s) = start("full");
+    let (light, typical_s) = start("full", 1002);
     assert!(!light && typical_s > 200, "{light} {typical_s}");
     // What it says to whoever asks first: nothing of a label it has seen no run of.
     let estimate = |label: &str| {
         let mut cmd = s.command();
         cmd.args(["estimate", "--json", "--label", label, "--"]);
-        let out = cmd.args(argv("quick")).current_dir(&s.0).output().unwrap();
+        let out = cmd.args(argv("quick", 1003)).current_dir(&s.0);
+        let out = out.output().unwrap();
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let known = estimate("t");

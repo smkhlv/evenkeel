@@ -371,13 +371,24 @@ fn jobs(runs: &[RunRecord], m: &Machine) -> (Vec<Job>, Vec<usize>, Mib) {
     ends.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut ended = ends.into_iter().peekable();
     let mut history: HashMap<&[u8], LabelStats> = HashMap::new();
+    let mut same: HashMap<usize, LabelStats> = HashMap::new();
     for ((r, load), &command) in known.iter().zip(&commands) {
         while let Some((_, i)) = ended.next_if(|e| e.0 <= came(r)) {
             let r = known[i].0;
-            let of = history.entry(r.label.as_bytes());
-            of.or_insert_with(|| runstats::of(&r.label, &[])).push(r);
+            let none = || runstats::of(&r.label, &[]);
+            history
+                .entry(r.label.as_bytes())
+                .or_insert_with(none)
+                .push(r);
+            if runstats::tells(r) {
+                same.entry(commands[i]).or_insert_with(none).push(r);
+            }
         }
         let of = history.get(r.label.as_bytes());
+        let light = |small| {
+            let known = of.zip(same.get(&command));
+            known.is_some_and(|(label, same)| runstats::light(label, same, None, small))
+        };
         let started = secs(r) + r.waited_s - zero;
         let cores = asks[command].unwrap_or(load.cores).min(m.cpus);
         jobs.push(Job {
@@ -393,7 +404,7 @@ fn jobs(runs: &[RunRecord], m: &Machine) -> (Vec<Job>, Vec<usize>, Mib) {
                 restart: false,
                 real_memory: false,
                 typical_s: of.and_then(runstats::typical_s).unwrap_or(0),
-                light: of.is_some_and(|s| runstats::light(s, None, false)),
+                light: light(false),
                 locks: r
                     .ctx
                     .locks
@@ -402,7 +413,7 @@ fn jobs(runs: &[RunRecord], m: &Machine) -> (Vec<Job>, Vec<usize>, Mib) {
                     .unwrap_or_default(),
                 arrival: None,
             },
-            small: of.is_some_and(|s| runstats::light(s, None, true)),
+            small: light(true),
         });
     }
     (jobs, commands, Mib(whole(free)))
@@ -814,7 +825,8 @@ mod tests {
     }
 
     /// Lightness, the need and the typical time come from the runs that had ended when a run came,
-    /// never from its own or a later one. Mutation: learn from the whole log.
+    /// never from its own or a later one, and lightness from those of the same command. Mutations:
+    /// learn from the whole log; judge by the label.
     #[test]
     fn a_request_knows_only_what_came_before() {
         let jobs: Vec<Job> = (0..8).map(|i| job(f64::from(i) * 100.0)).collect();
@@ -843,5 +855,9 @@ mod tests {
             (jobs[0].asks.need, jobs[1].asks.need),
             (Mib(4096), Mib(1024))
         );
+        runs[6..].iter_mut().for_each(|r| r.ctx.words = vec![99]);
+        let (jobs, ..) = super::jobs(&runs, &M);
+        let light: Vec<bool> = jobs.iter().map(|j| j.asks.light).collect();
+        assert_eq!(light[5..], [true, false, false]);
     }
 }

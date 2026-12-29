@@ -14,6 +14,7 @@ use evenkeel_core::store::Store;
 use evenkeel_sys::host::{self, CpuTicks};
 
 use super::tick::Measured;
+use crate::launchers;
 
 /// The context of one run, and the machine's counters as its command started.
 #[derive(Default)]
@@ -78,15 +79,16 @@ impl Seen {
     }
 }
 
-/// The hashed words of `argv` run in `dir`, and its worktree's path hashed. Outside a repository
-/// the directory is the last element of its path, and there is no worktree.
+/// The hashed words of the command `argv` run in `dir`, those of its launchers left out, and its
+/// worktree's path hashed. Outside a repository the directory is the last element of its path, and
+/// there is no worktree.
 pub fn words(key: &Key, dir: &Path, argv: &[OsString]) -> (Vec<u32>, Option<u32>) {
     let root = dir.ancestors().find(|d| d.join(".git").exists());
     let below = match root {
         Some(root) => dir.strip_prefix(root).ok().map(Path::as_os_str),
         None => dir.file_name(),
     };
-    let words = key.words(below.unwrap_or(OsStr::new("")), argv);
+    let words = key.words(below.unwrap_or(OsStr::new("")), launchers::command(argv));
     (words, root.map(|r| key.hash(r.as_os_str().as_bytes())))
 }
 
@@ -111,7 +113,8 @@ mod tests {
     use super::*;
 
     /// Two worktrees of one repository give one command the same words and tell the trees apart;
-    /// the directory below the worktree is one of the words. Mutation: hash the whole directory.
+    /// the directory below the worktree is one of the words, and a time limit for the command is none.
+    /// Mutations: hash the whole directory; hash the launchers.
     #[test]
     fn the_words_of_two_worktrees() {
         let dir = std::env::temp_dir().join(format!("evenkeel-words-{}", std::process::id()));
@@ -125,8 +128,11 @@ mod tests {
         let of = |at: &str| words(&key, &dir.join(at), &argv);
         let (one, two, app) = (of("one/core/src"), of("two/core/src"), of("two/app"));
         let out = words(&key, Path::new("/"), &argv);
+        let timed = ["timeout", "-k", "5", "600", "cargo", "test"].map(OsString::from);
+        let timed = words(&key, &dir.join("one/core/src"), &timed);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((one.0.len(), &one.0), (3, &two.0));
+        assert_eq!(timed, one);
         assert!(one.1.is_some() && one.1 != two.1);
         assert!(app.0[0] != two.0[0] && app.0[1..] == two.0[1..] && app.1 == two.1);
         assert_eq!(out.1, None);

@@ -1,5 +1,5 @@
 //! `evenkeel learn [--compare] [--json]`: learns from the run log now and says how well it can tell
-//! what a run will take, or compares the models with each other and with a label's own history.
+//! what a run will take, or compares the models with each other and with history alone.
 
 use std::time::Duration;
 
@@ -148,8 +148,8 @@ impl Doc {
             return c.human();
         }
         format!(
-            "nothing learned yet: {} of the {LEAST_RUNS} it takes; until then a label's own history says \
-             which run is light",
+            "nothing learned yet: {} of the {LEAST_RUNS} it takes; until then a command's own history \
+             says whether it is light",
             count(self.recorded, "run")
         )
     }
@@ -168,7 +168,7 @@ impl Learned {
             ),
             None => format!(
                 "too few runs of {heavy} or more to say which run is light: {LEAST_HEAVY} foretold ones \
-                 are needed; until then a label's own history says it"
+                 are needed; until then a command's own history says it"
             ),
         };
         format!(
@@ -196,10 +196,7 @@ impl Compared {
             let shares = [s.order, s.past, s.slipped].map(percent);
             [vec![name, format!("{:.2}x", s.miss)], shares.to_vec()].concat()
         };
-        let mut rows = vec![
-            head.to_vec(),
-            row("a label's own history".into(), &self.history),
-        ];
+        let mut rows = vec![head.to_vec(), row("history alone".into(), &self.history)];
         for w in &self.models {
             let mark = if w.kind == self.in_use {
                 " (in use)"
