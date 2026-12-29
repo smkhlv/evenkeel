@@ -26,7 +26,8 @@ On that Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29.
 |---|---|---|
 | Does the base work here? | 777 of its tests passed, 0 failed, 1 skipped | The base is sound |
 | What does evenkeel cost? | 2 MB of memory and 0.1 % of one core while a command runs, 17 ms per start | Cheap enough for every heavy command |
-| Does Robosled's starting rule suit this Mac? | **No.** It starts a command when the need fits the room, and takes 4 GB for one it does not know. The room was 1.9 to 3.6 GB at every look | Heavy builds would almost never run together. evenkeel starts with two slots |
+| Does Robosled's starting rule suit this Mac? | **Not with so little memory free.** It starts a command when the need fits the room, and takes 4 GB for one it does not know. The room was 1.9 to 3.6 GB at every look. At 2.7 GB it let six commands that asked for 2 GB or more go one at a time | evenkeel starts with two slots |
+| And with more memory free? | On the old history the two rules come out even once two heavy builds fit. With room for more of them, Robosled's gives results up to 38 % sooner | It stays, as `rule = "memory"` |
 | One at a time, or two? | Two. Mean time to result on the old history: 1 h 04 min one at a time, **14 min 42 s two** | Start from two slots |
 | Or three? | 9 min 19 s, but more than half of the memory in use for 62 h instead of 2.4 h | Not on assumed figures. The records decide |
 | What can a better order win? | 19 to 38 % if every length were known. **By the model's forecasts between 1 % sooner and 5 % later** | Not built. The first replay had said 6 % at most; it took every run to be equally slowed |
@@ -35,7 +36,8 @@ On that Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29.
 | Does stopping an idle daemon help? | It gives back about half of its size: 331, 245 and 261 MiB from daemons of 567, 569 and 545 | `evenkeel free` lists them and says how to stop them. It stops nothing |
 | Do agents run the same thing twice at once? | Never, in 15,051 runs. The same command again within a minute of a success is 1 % of the hours | Joining identical runs is not built |
 | May a hook change a command in auto mode? | Yes, when it leaves the permission to the agent's rules. Tried in two real sessions of Claude Code 2.1.322 | The hook puts `evenkeel run --` in front by itself |
-| Is the base's Python hook light? | 70 to 150 ms on every shell command. Ours takes 5 | It is part of the program |
+| Is the base's Python hook light? | It takes 60 ms of processor time for every shell command of an agent, ours 5 | It is part of the program |
+| Which commands does a hook find? | Of 4,333 recorded runs of two minutes and more, Robosled's takes 9 % as shipped and ours 54 %. Robosled may stop a run and start it again, so its hook leaves Gradle and Xcode out on purpose. The rest are the project's own scripts | Those go into `[hook] heavy` |
 
 ## 2. Decisions
 
