@@ -6,16 +6,16 @@ resolver = "3"
 members = ["crates/evenkeel-sys", "crates/evenkeel-core", "crates/evenkeel"]
 
 [workspace.package]
-version = "1.2.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
-repository = "https://github.com/robosled/robosled"
+publish = false
 
-# The crates are published together, each pinned to its siblings' exact version: bump all three.
+# The crates go together, each pinned to its siblings' exact version: bump all three.
 [workspace.dependencies]
-evenkeel-sys = { path = "crates/evenkeel-sys", version = "=1.2.0" }
-evenkeel-core = { path = "crates/evenkeel-core", version = "=1.2.0" }
+evenkeel-sys = { path = "crates/evenkeel-sys", version = "=0.1.0" }
+evenkeel-core = { path = "crates/evenkeel-core", version = "=0.1.0" }
 libc = "0.2"
 rustix = { version = "1.1.6", features = ["fs", "event", "process", "time"] }
 serde = { version = "1.0.229", features = ["derive"] }

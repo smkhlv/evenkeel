@@ -1,15 +1,12 @@
 [package]
 name = "evenkeel"
-description = "A memory-aware queue for coding agents' tests and builds, macOS and Linux"
+description = "Decides when heavy commands may run on one busy machine: a queue, measurements and a small model"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-repository.workspace = true
-homepage = "https://robosled.dev"
+publish.workspace = true
 readme = "../../README.md"
-keywords = ["memory", "build", "test", "queue", "agents"]
-categories = ["command-line-utilities", "development-tools"]
 include = ["/src", "/LICENSE"]
 
 [features]

@@ -6,9 +6,9 @@ mod fake_engine;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use fake_engine::{Answer, Desktop, Engine, Fake, MIB, desktop, id};
 use evenkeel_core::docker::{Container, NoReading, Reading, read};
 use evenkeel_core::spec::Untrusted;
+use fake_engine::{Answer, Desktop, Engine, Fake, MIB, desktop, id};
 
 const SOON: Duration = Duration::from_secs(2);
 

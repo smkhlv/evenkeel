@@ -26,11 +26,7 @@ const MAX_RECORD_S: f64 = 365.0 * 24.0 * 3600.0;
 const DAY_NS: i64 = 86_400_000_000_000;
 
 /// The text's fixed reminder that the report has no counterfactual.
-const NOT_MEASURED: [&str; 3] = [
-    "what these runs would have done without evenkeel is not measured here;",
-    "results measured on one 16 GB MacBook Air, with and without room, are in",
-    "https://github.com/robosled/robosled/blob/main/evidence/air-v04/README.md",
-];
+const NOT_MEASURED: &str = "what these runs would have done without evenkeel is not measured here";
 
 /// What `report` prints. An attempt is a run-log line; a run is a line without stops, or a
 /// give-up. `skipped_lines` counts the lines that did not decode, lie in the future or hold an
@@ -288,10 +284,7 @@ fn human(rep: &Report) -> String {
             );
         }
     }
-    let mut tail: Vec<_> = ["not measured", "", ""]
-        .into_iter()
-        .zip(NOT_MEASURED.map(String::from))
-        .collect();
+    let mut tail = vec![("not measured", NOT_MEASURED.to_owned())];
     if let n @ 1.. = rep.skipped_lines {
         let what = "undecodable, in the future or holding an impossible value";
         tail.push((
@@ -486,9 +479,7 @@ pub mod tests {
             "  label      runs  attempts  peak     need     ran     waited\n",
             "  e2e        2     6         3.9 GiB  3.7 GiB  3m00s   1s\n",
             "  build      14    14        2.9 GiB  5.7 GiB  14m00s  41m56s\n",
-            "not measured  what these runs would have done without evenkeel is not measured here;\n              \
-             results measured on one 16 GB MacBook Air, with and without room, are in\n              \
-             https://github.com/robosled/robosled/blob/main/evidence/air-v04/README.md\n",
+            "not measured  what these runs would have done without evenkeel is not measured here\n",
             "skipped       6 run-log lines: undecodable, in the future or holding an impossible value\n",
         ] {
             assert!(out.contains(want), "{want:?} in:\n{out}");

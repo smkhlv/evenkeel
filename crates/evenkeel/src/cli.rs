@@ -3,13 +3,13 @@
 use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
-use lexopt::Arg::{Long, Short, Value};
 use evenkeel_core::engine::cancel::TicketRef;
 use evenkeel_core::engine::order::Place;
 use evenkeel_core::spec::{
     HoldName, Label, LabelError, MAX_LABEL_BYTES, Mib, TicketId, parse_digits, parse_size,
 };
 use evenkeel_core::wire::names::TicketName;
+use lexopt::Arg::{Long, Short, Value};
 
 use crate::text::escaped;
 
@@ -158,9 +158,7 @@ commands:
   doctor   check the state directory and the configuration
   stats    show what each label's recent runs used
   report   summarize the runs, waits and memory stops of the last days
-  version  print the version and the protocol formats implemented
-
-https://github.com/robosled/robosled";
+  version  print the version and the protocol formats implemented";
 
 pub const RUN_USAGE: &str =
     "usage: evenkeel run --restart=yes|no [--mem SIZE] [--label L] [--timeout D]

@@ -25,6 +25,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "evenkeel"
+version = "0.1.0"
+dependencies = [
+ "evenkeel-core",
+ "evenkeel-sys",
+ "lexopt",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "evenkeel-core"
+version = "0.1.0"
+dependencies = [
+ "evenkeel-sys",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "evenkeel-sys"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -86,35 +115,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
-]
-
-[[package]]
-name = "evenkeel"
-version = "1.2.0"
-dependencies = [
- "lexopt",
- "evenkeel-core",
- "evenkeel-sys",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "evenkeel-core"
-version = "1.2.0"
-dependencies = [
- "evenkeel-sys",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "evenkeel-sys"
-version = "1.2.0"
-dependencies = [
- "libc",
- "rustix",
 ]
 
 [[package]]

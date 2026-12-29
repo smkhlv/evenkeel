@@ -77,7 +77,7 @@ mod tests {
     const LINES: &str = "
         help => 0 | evenkeel: a memory-aware queue for the heavy commands coding agents run in parallel |
         run --help => 0 | usage: evenkeel run --restart=yes|no [--mem SIZE] [--label L] [--timeout D] |
-        version => 0 | evenkeel 1.2.0 (protocol formats: 8) |
+        version => 0 | evenkeel 0.1.0 (protocol formats: 8) |
         => 64 |  | evenkeel: a memory-aware queue for the heavy commands coding agents run in parallel
         run --refusal-code 70 -- true => 64 |  | evenkeel: invalid option '--refusal-code'
         run --noESC[31m -- true => 64 |  | evenkeel: invalid option '--no\\x1b[31m'

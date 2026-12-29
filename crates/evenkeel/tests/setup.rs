@@ -208,18 +208,14 @@ fn apply_with_closed_stdin_stops() {
     assert!(code == 1 && err.contains(" exited 1\n"), "{err}");
 }
 
-/// `evenkeel` alone opens its usage with what evenkeel is, lists `setup`, and ends with where it
-/// lives.
+/// `evenkeel` alone opens its usage with what evenkeel is, and lists `setup`.
 #[test]
-fn usage_opens_with_definition_and_ends_with_url() {
+fn usage_opens_with_definition() {
     let (code, _, err) = Scratch::new("usage").run(&[]);
     let first = "evenkeel: a memory-aware queue for the heavy commands coding agents run in \
                  parallel\n";
     let ok = code == 64 && err.starts_with(first) && err.contains("\n  setup ");
-    assert!(
-        ok && err.ends_with("\nhttps://github.com/robosled/robosled\n"),
-        "{err}"
-    );
+    assert!(ok, "{err}");
 }
 
 /// `doctor --help` gives `--clear` and `--reset` a line each.
