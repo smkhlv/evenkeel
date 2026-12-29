@@ -497,7 +497,7 @@ fn a_reset_recreates_an_older_format() {
     drop(ok(Store::open(&s.state())));
     for (name, body) in [
         ("FORMAT", "evenkeel-protocol 7\n"),
-        ("config.toml", "[memory]\nreserve = \"0\"\n"),
+        ("config.toml", "[queue]\nslots = 3\n"),
         ("yield.json", "{}"),
         ("vmwait/00000000000000000001-0000000001-000001", "{}"),
         ("gen", r#"{"gen":3,"reconciled_ns":1}"#),

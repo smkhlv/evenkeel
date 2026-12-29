@@ -17,8 +17,8 @@ The latest version is the one that gets fixes.
 evenkeel is a queue by agreement, for one user on one computer. **It is not a security boundary and enforces nothing.**
 
 - **A command is queued because it asked.** Nothing holds back one that does not ask, or one that uses more than
-  expected. evenkeel sets no limit on a command, and stops one only when somebody marked it as safe to run again and its
-  own `evenkeel run` started it.
+  expected. evenkeel sets no limit on a command, and stops one only when somebody marked it as safe to run again or names
+  it to `evenkeel stop`, and only through the `evenkeel run` that started it.
 - **Every process of yours is trusted.** The state directory is yours, and each of your processes can read and write
   it. One that means harm can stop inside the queue and block everybody, claim a place for good or damage the files. It
   could do worse without evenkeel. evenkeel notices many kinds of damage and then
