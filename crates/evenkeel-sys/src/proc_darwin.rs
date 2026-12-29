@@ -96,6 +96,11 @@ impl ProcTable {
         Ok(&self.entries)
     }
 
+    /// The processes the last [`ProcTable::refresh`] that read listed.
+    pub fn entries(&self) -> &[ProcEntry] {
+        &self.entries
+    }
+
     /// Grows the buffer past the kernel's estimate of the table, by an eighth and 16 more.
     fn grow(&mut self, mib: &mut [c_int; 3]) -> io::Result<()> {
         let mut len = 0;
@@ -432,20 +437,45 @@ pub fn proc_coalition(pid: i32) -> io::Result<Option<u64>> {
     Ok(Some(resource))
 }
 
-/// The part of `struct socket_fdinfo` (sys/proc_info.h) read: `psi.soi_kind` and
-/// `psi.soi_proto.pri_un.unsi_caddr`, the `struct sockaddr_un` a unix socket is connected to.
+/// The part of `struct socket_fdinfo` (sys/proc_info.h) read: `psi.soi_kind`, then, of the union
+/// `psi.soi_proto`, a TCP socket's `pri_tcp` (ports, addresses and state) and a unix socket's
+/// `pri_un.unsi_caddr`, the `struct sockaddr_un` it is connected to.
 #[repr(C)]
 struct SocketFdInfo {
     _a: [u8; 256],
     soi_kind: i32,
-    _b: [u8; 275],
+    _b: u32,
+    /// The peer's port, then this end's, each in network byte order in its low 16 bits.
+    insi_fport: i32,
+    insi_lport: i32,
+    _c: [u8; 16],
+    insi_vflag: u8,
+    _d: [u8; 7],
+    /// An IPv6 address, or an IPv4 one in its last 4 bytes.
+    insi_faddr: [u8; 16],
+    insi_laddr: [u8; 16],
+    _e: [u8; 16],
+    tcpsi_state: i32,
+    _f: [u8; 187],
     unsi_caddr: [u8; 106],
-    _c: [u8; 151],
+    _g: [u8; 151],
 }
 const _: () = assert!(size_of::<SocketFdInfo>() == 792);
 const _: () = assert!(
-    offset_of!(SocketFdInfo, soi_kind) == 256 && offset_of!(SocketFdInfo, unsi_caddr) == 535
+    offset_of!(SocketFdInfo, soi_kind) == 256
+        && offset_of!(SocketFdInfo, insi_fport) == 264
+        && offset_of!(SocketFdInfo, insi_lport) == 268
+        && offset_of!(SocketFdInfo, insi_vflag) == 288
 );
+const _: () = assert!(
+    offset_of!(SocketFdInfo, insi_faddr) == 296
+        && offset_of!(SocketFdInfo, insi_laddr) == 312
+        && offset_of!(SocketFdInfo, tcpsi_state) == 344
+        && offset_of!(SocketFdInfo, unsi_caddr) == 535
+);
+
+const SOCKINFO_TCP: i32 = 2;
+const SOCKINFO_UN: i32 = 3;
 
 /// The last element of the path in a `struct sockaddr_un`: `sun_len`, `sun_family`, then
 /// `sun_path`, NUL-terminated.
@@ -459,14 +489,13 @@ fn peer_base(sun: &[u8; 106]) -> &[u8] {
     path.rsplit(|&b| b == b'/').next().unwrap_or_default()
 }
 
-/// Reports whether pid holds a unix socket connected to a path whose last element is `basename`.
-/// A descriptor opened or closed between the listing and its read may be missed: the caller's
-/// next scan sees it.
-pub fn holds_unix_socket_to(pid: i32, basename: &[u8]) -> io::Result<bool> {
+/// Shows `found` each socket pid holds until it answers true, and says whether it did. A
+/// descriptor opened or closed between the listing and its read may be missed: the caller's next
+/// scan sees it.
+fn any_socket(pid: i32, mut found: impl FnMut(&SocketFdInfo) -> bool) -> io::Result<bool> {
     const PROC_PIDLISTFDS: c_int = 1;
     const PROX_FDTYPE_SOCKET: u32 = 2;
     const PROC_PIDFDSOCKETINFO: c_int = 3;
-    const SOCKINFO_UN: i32 = 3;
     const FDINFO_SIZE: usize = size_of::<libc::proc_fdinfo>();
     let need = pidinfo::<libc::proc_fdinfo>(pid, PROC_PIDLISTFDS, 0, &mut [])?;
     let mut fds = vec![
@@ -477,13 +506,8 @@ pub fn holds_unix_socket_to(pid: i32, basename: &[u8]) -> io::Result<bool> {
         need / FDINFO_SIZE
     ];
     let got = pidinfo(pid, PROC_PIDLISTFDS, 0, &mut fds)? / FDINFO_SIZE;
-    let mut s = SocketFdInfo {
-        _a: [0; 256],
-        soi_kind: 0,
-        _b: [0; 275],
-        unsi_caddr: [0; 106],
-        _c: [0; 151],
-    };
+    // SAFETY: a #[repr(C)] struct of integers and byte arrays, for which all zeroes is a valid value.
+    let mut s: SocketFdInfo = unsafe { std::mem::zeroed() };
     for fd in fds
         .iter()
         .take(got)
@@ -500,14 +524,89 @@ pub fn holds_unix_socket_to(pid: i32, basename: &[u8]) -> io::Result<bool> {
                 792,
             )
         });
-        if n.is_ok_and(|n| n >= 792)
-            && s.soi_kind == SOCKINFO_UN
-            && peer_base(&s.unsi_caddr) == basename
-        {
+        if n.is_ok_and(|n| n >= 792) && found(&s) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Reports whether pid holds a unix socket connected to a path whose last element is `basename`.
+pub fn holds_unix_socket_to(pid: i32, basename: &[u8]) -> io::Result<bool> {
+    any_socket(pid, |s| {
+        s.soi_kind == SOCKINFO_UN && peer_base(&s.unsi_caddr) == basename
+    })
+}
+
+/// pid's established TCP connections over the loopback, each as pid's own port and its peer's: the
+/// process at the other end holds the same pair the other way round.
+pub fn loopback_links(pid: i32) -> io::Result<Vec<(u16, u16)>> {
+    const TSI_S_ESTABLISHED: i32 = 4;
+    let port = |p: i32| u16::from_be(p as u16);
+    let mut links = Vec::new();
+    any_socket(pid, |s| {
+        if s.soi_kind == SOCKINFO_TCP
+            && s.tcpsi_state == TSI_S_ESTABLISHED
+            && loopback(s.insi_vflag, &s.insi_faddr)
+        {
+            links.push((port(s.insi_lport), port(s.insi_fport)));
+        }
+        false
+    })?;
+    Ok(links)
+}
+
+/// Whether the address of a socket of `vflag` is this machine's loopback: 127.0.0.0/8, plain or
+/// mapped into IPv6 as Java's sockets hold it, or `::1`.
+fn loopback(vflag: u8, addr: &[u8; 16]) -> bool {
+    const INI_IPV4: u8 = 1;
+    let v4 = |a: &[u8; 16]| a[12] == 127;
+    if vflag & INI_IPV4 != 0 {
+        return v4(addr);
+    }
+    let a = std::net::Ipv6Addr::from(*addr);
+    a.is_loopback() || (a.to_ipv4_mapped().is_some() && v4(addr))
+}
+
+/// Which of `names` is an argument of pid, whole: the index of the first that is, `None` when none
+/// is. The arguments themselves are not returned: they may hold a secret. pid must be this user's.
+pub fn proc_arg_among(pid: i32, names: &[&str]) -> io::Result<Option<usize>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut read = |buf: *mut u8, mut len: usize| {
+        // SAFETY: mib holds the 3 names passed; buf is null, which asks for the size alone, or
+        // the caller's live, exclusively borrowed bytes, len of them, the most the kernel writes.
+        let r = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.cast(),
+                &mut len,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if r == 0 {
+            Ok(len)
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    let mut buf = vec![0; read(ptr::null_mut(), 0)?];
+    let len = read(buf.as_mut_ptr(), buf.len())?;
+    Ok(arg_among(buf.get(..len).unwrap_or_default(), names))
+}
+
+/// [`proc_arg_among`] of what `KERN_PROCARGS2` answers: the number of arguments, the path the
+/// program was started by, NULs up to a word, the arguments, each ended by a NUL, then the
+/// environment, which is not searched.
+fn arg_among(answer: &[u8], names: &[&str]) -> Option<usize> {
+    let (argc, rest) = answer.split_first_chunk::<4>()?;
+    let argc = usize::try_from(i32::from_ne_bytes(*argc)).ok()?;
+    let path = rest.iter().position(|&b| b == 0)?;
+    let rest = rest.get(path..)?;
+    let args = rest.get(rest.iter().position(|&b| b != 0)?..)?;
+    let args: Vec<&[u8]> = args.split(|&b| b == 0).take(argc).collect();
+    names.iter().position(|n| args.contains(&n.as_bytes()))
 }
 
 #[cfg(test)]
@@ -781,5 +880,98 @@ mod tests {
         assert!(!alone, "a listener is no connection");
         assert!(connected, "the connected socket is not found");
         assert!(!other);
+    }
+
+    /// Both ends of a connection over the loopback, IPv4 and IPv6, are found, each the other's pair
+    /// the other way round, and a listener is none. Mutations: read the ports in host byte order;
+    /// swap the two ports of a pair (the client's end then names the listener's port first).
+    #[test]
+    fn a_loopback_connection_shows_both_ends() {
+        use std::net::{TcpListener, TcpStream};
+        let me = i32::try_from(std::process::id()).expect("a pid fits i32");
+        for host in ["127.0.0.1", "::1"] {
+            let listener = TcpListener::bind((host, 0)).expect("bind");
+            let at = listener.local_addr().expect("address").port();
+            let named =
+                |links: &[(u16, u16)]| links.iter().filter(|l| l.0 == at || l.1 == at).count();
+            let alone = named(&loopback_links(me).expect("scan"));
+            let client = TcpStream::connect((host, at)).expect("connect");
+            let server = listener.accept().expect("accept").0;
+            let from = client.local_addr().expect("address").port();
+            let links = loopback_links(me).expect("scan");
+            assert_eq!((alone, named(&links)), (0, 2), "{host}");
+            assert!(
+                links.contains(&(from, at)) && links.contains(&(at, from)),
+                "{host}"
+            );
+            drop((client, server));
+        }
+    }
+
+    /// The loopback in the forms a socket holds it; Java's sockets are IPv6 ones to a mapped IPv4
+    /// address. Mutations: take any mapped address (the LAN row turns true); take `::1` alone.
+    #[test]
+    fn loopback_addresses() {
+        let v4 = |a: [u8; 4]| {
+            let mut b = [0xaa; 16];
+            b[12..].copy_from_slice(&a);
+            b
+        };
+        let v6 = |a: &str| a.parse::<std::net::Ipv6Addr>().expect("address").octets();
+        for (vflag, addr, want) in [
+            (1, v4([127, 0, 0, 1]), true),
+            (1, v4([192, 168, 0, 7]), false),
+            (2, v6("::1"), true),
+            (2, v6("::ffff:127.0.0.1"), true),
+            (2, v6("::ffff:192.168.0.7"), false),
+            (2, v6("fe80::7f00:1"), false),
+        ] {
+            assert_eq!(loopback(vflag, &addr), want, "{vflag} {addr:?}");
+        }
+    }
+
+    /// An argument is found whole among a live process's arguments; a part of one, the program's
+    /// path and its environment are none. Mutations: search the environment too (the last name is
+    /// found); match a part of an argument (`6` is found).
+    #[test]
+    fn an_argument_is_found_and_the_environment_is_not() {
+        let mut child = Command::new("/bin/sleep")
+            .arg("60")
+            .env("EVENKEEL_NEEDLE", "x")
+            .spawn()
+            .expect("spawn sleep");
+        let among = |names: &[&str]| proc_arg_among(pid(&child), names).expect("arguments");
+        let got = [
+            among(&["59", "60"]),
+            among(&["6"]),
+            among(&["EVENKEEL_NEEDLE=x"]),
+        ];
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert_eq!(got, [Some(1), None, None]);
+    }
+
+    /// The kernel's answer read by hand: the padding after the path is skipped, only `argc`
+    /// arguments are searched, and an answer cut short is no match, not a panic.
+    #[test]
+    fn the_answer_of_procargs2() {
+        let answer = |argc: i32, rest: &[u8]| [&argc.to_ne_bytes()[..], rest].concat();
+        let rest = b"/usr/bin/java\0\0\0\0java\0-Xmx2g\0a.b.Main\0HOME=/x\0";
+        for (argc, name, want) in [
+            (3, "a.b.Main", Some(0)),
+            (2, "a.b.Main", None),
+            (3, "HOME=/x", None),
+            (3, "/usr/bin/java", None),
+            (-1, "java", None),
+        ] {
+            assert_eq!(
+                arg_among(&answer(argc, rest), &[name]),
+                want,
+                "{argc} {name}"
+            );
+        }
+        for n in 0..answer(3, rest).len() {
+            let _ = arg_among(&answer(3, rest)[..n], &["a.b.Main"]);
+        }
     }
 }

@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn a_restart_asks_for_its_peak_rounded_up() {
         let mut p = Peak::default();
-        p.listing(Some(Kib(2_096_640)));
+        p.listing(Some(Kib(2_096_640)), Kib(0));
         assert_eq!(restart_need(p.max, Mib(1)), Mib(2048));
         assert_eq!(restart_need(Some(Kib(2 << 20)), Mib(1)), Mib(2048));
         assert_eq!(restart_need(p.max, Mib(3000)), Mib(3000));

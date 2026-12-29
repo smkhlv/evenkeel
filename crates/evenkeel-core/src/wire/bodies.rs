@@ -63,7 +63,12 @@ pub struct Hold {
     pub target: Option<Mib>,
     /// Optional: admitted at once on a start request, whatever the room.
     pub forced: bool,
+    /// Optional: the build daemons whose memory and time the run counts as its own.
+    pub daemons: Vec<Pid>,
 }
+
+/// The most daemons a hold names: a build has two.
+const MAX_DAEMONS: usize = 16;
 
 impl Ticket {
     pub fn decode(b: &[u8]) -> Result<Self, Malformed> {
@@ -123,6 +128,7 @@ impl Hold {
             trimmed: false,
             target: None,
             forced: false,
+            daemons: Vec::new(),
         }
     }
 
@@ -168,6 +174,7 @@ impl Hold {
             forced: o
                 .optional("forced", StrictObject::boolean)?
                 .unwrap_or(false),
+            daemons: o.optional("daemons", pids)?.unwrap_or_default(),
         })
     }
 
@@ -210,6 +217,10 @@ impl Hold {
         let target = self.target.map_or(0, |t| t.0);
         w.option("target_mib", target, self.target.is_some());
         w.option("forced", true, self.forced);
+        if !self.daemons.is_empty() {
+            let pids: Vec<String> = self.daemons.iter().map(|p| p.get().to_string()).collect();
+            w.string("daemons", pids.join(",").as_bytes());
+        }
         let mut b = w.end();
         b.resize(b.len().max(len), b' ');
         let (start_ns, pid, display) = (self.start_ns, self.pid, Vec::new());
@@ -226,6 +237,14 @@ impl Hold {
 fn label(o: &StrictObject) -> Result<Label, Malformed> {
     let text = o.str("label")?.as_bytes().to_vec();
     Label::new(text).map_err(|e| malformed(format!("\"label\" is not a label: {e:?}")))
+}
+
+/// Process ids with a comma between, at most `MAX_DAEMONS`.
+fn pids(o: &StrictObject, key: &str) -> Result<Vec<Pid>, Malformed> {
+    let pid = |t: &str| t.parse().ok().and_then(Pid::new);
+    let pids: Option<Vec<Pid>> = o.str(key)?.split(',').map(pid).collect();
+    pids.filter(|p| p.len() <= MAX_DAEMONS)
+        .ok_or_else(|| malformed(format!("{key:?} is not a list of process ids")))
 }
 
 /// An integer of at least 0.
@@ -467,6 +486,7 @@ mod tests {
             trimmed: false,
             target: None,
             forced: false,
+            daemons: Vec::new(),
         }
     }
 
@@ -567,6 +587,7 @@ mod tests {
             trimmed: true,
             target: Some(Mib(MAX_NEED_MIB)),
             forced: true,
+            daemons: Vec::new(),
         };
         let b = h.encode_padded(0).unwrap();
         assert!(b.len() <= MAX_BODY_BYTES, "{}", b.len());

@@ -4,6 +4,7 @@
 compile_error!("evenkeel does not support this system: it runs on macOS and Linux only");
 
 pub mod config;
+pub mod daemons;
 pub mod docker;
 pub mod engine;
 pub mod errors;

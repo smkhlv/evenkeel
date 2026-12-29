@@ -42,6 +42,11 @@ impl ProcTable {
         Ok(&self.entries)
     }
 
+    /// The processes the last [`ProcTable::refresh`] that read listed.
+    pub fn entries(&self) -> &[ProcEntry] {
+        &self.entries
+    }
+
     /// One process's entry, or None when its `stat` cannot be read or parsed. Its path is written
     /// on the stack: "/proc/", at most 11 bytes of pid and "/stat" fit in 24.
     fn entry(&mut self, pid: i32, btime: i64) -> Option<ProcEntry> {
@@ -94,6 +99,16 @@ pub fn proc_coalition(_pid: i32) -> io::Result<Option<u64>> {
 /// A client's socket names no peer off macOS: never found.
 pub fn holds_unix_socket_to(_pid: i32, _basename: &[u8]) -> io::Result<bool> {
     Ok(false)
+}
+
+/// Not read on Linux: none.
+pub fn loopback_links(_pid: i32) -> io::Result<Vec<(u16, u16)>> {
+    Ok(Vec::new())
+}
+
+/// Not read on Linux: none.
+pub fn proc_arg_among(_pid: i32, _names: &[&str]) -> io::Result<Option<usize>> {
+    Ok(None)
 }
 
 /// Raises this process's `oom_score_adj` to `to`, which the commands it starts inherit: the

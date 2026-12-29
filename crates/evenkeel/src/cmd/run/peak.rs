@@ -7,13 +7,15 @@ use evenkeel_core::spec::{Kib, Mib};
 /// How many shared ticks in a row a level must hold to be the run's sustained level.
 const SUSTAIN_TICKS: usize = 5;
 
-/// The largest footprint of the command's tree, `None` while no listing succeeded; the listings
+/// The largest footprint of the command's tree and the build daemons that worked for it, `None`
+/// while no listing succeeded, and the daemons' part of that one; the listings
 /// that succeeded, summed and counted; the largest, over every `SUSTAIN_TICKS` tick readings in a
 /// row, of their least, `None` while no such row has been seen; and the attempt's footprints in
 /// MiB, one per listing that succeeded, kept only for a hold that reserves memory.
 #[derive(Debug, Default)]
 pub struct Peak {
     pub max: Option<Kib>,
+    pub daemons: Kib,
     pub sum_kib: u64,
     pub samples: u64,
     pub sustained: Option<Kib>,
@@ -23,12 +25,14 @@ pub struct Peak {
 }
 
 impl Peak {
-    /// Records one listing of the tree; `None` is one that failed.
-    pub fn listing(&mut self, read: Option<Kib>) {
+    /// Records one listing, `daemons` of it the build daemons'; `None` is one that failed.
+    pub fn listing(&mut self, read: Option<Kib>, daemons: Kib) {
         if let Some(k) = read {
             self.sum_kib = self.sum_kib.saturating_add(k.0);
             self.samples = self.samples.saturating_add(1);
-            self.max = self.max.max(Some(k));
+            if self.max < Some(k) {
+                (self.max, self.daemons) = (Some(k), daemons);
+            }
         }
     }
 
@@ -86,10 +90,21 @@ mod tests {
         let mut p = Peak::default();
         [Some(2_096_640), None, Some(1023)]
             .into_iter()
-            .for_each(|r| p.listing(r.map(Kib)));
+            .for_each(|r| p.listing(r.map(Kib), Kib(0)));
         assert_eq!(
             (p.max, p.samples, p.mean()),
             (Some(Kib(2_096_640)), 2, Some(1024))
         );
+    }
+
+    /// The daemons' part is the one of the largest listing, not the largest of its own. Mutation:
+    /// keep the largest part, and it reads 700.
+    #[test]
+    fn the_daemons_part_is_the_peaks() {
+        let mut p = Peak::default();
+        for (read, daemons) in [(800, 700), (1000, 400), (900, 500)] {
+            p.listing(Some(Kib(read)), Kib(daemons));
+        }
+        assert_eq!((p.max, p.daemons), (Some(Kib(1000)), Kib(400)));
     }
 }

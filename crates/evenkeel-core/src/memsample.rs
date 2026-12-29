@@ -2,7 +2,8 @@
 //! section 23.2), the footprint and times of a command's tree (sections 20 and 23.1), whether a
 //! process is still the one a hold names, container work, and Docker's VM process. A tree is
 //! measured from one listing of the process table or, on macOS while it is small, from a walk down
-//! from its root, which is no snapshot; its root counts only with the start time it carries.
+//! from its root, which is no snapshot; its root counts only with the start time it carries. What
+//! works for it from outside, a build daemon, is measured apart (`crate::daemons`).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -13,6 +14,7 @@ use std::path::Path;
 use evenkeel_sys::host;
 use evenkeel_sys::proc::{self, ProcEntry, ProcTable, ProcUsage};
 
+use crate::daemons::{self, Kind};
 use crate::hooks;
 use crate::spec::{HostNs, Mib, MonoNs, Pid, ProcRoot};
 
@@ -52,6 +54,37 @@ pub struct Tree {
     pub times: Vec<(Pid, TreeTimes)>,
 }
 
+/// A build daemon's part of a run: its process, the footprint of it and every process below it, and
+/// their times. The times count from when the daemon first worked for the command, or from a
+/// process's start when the command brought it about: a daemon is often older than the build.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DaemonPart {
+    pub kind: Kind,
+    pub pid: Pid,
+    /// A Gradle daemon that works for someone else is connected to it too.
+    pub shared: bool,
+    pub kib: u64,
+    pub times: Vec<(Pid, TreeTimes)>,
+}
+
+impl Tree {
+    /// Counts `part` in: its footprint, and its times among the tree's by ascending pid.
+    pub fn add(&mut self, part: DaemonPart) {
+        self.kib = self.kib.saturating_add(part.kib);
+        self.footprint = Mib(self.kib >> 10);
+        self.times.extend(part.times);
+        self.times.sort_unstable_by_key(|t| t.0);
+    }
+}
+
+/// What a sampler keeps of a daemon's process: its start, the times it had when it began to work for
+/// the command, and whether it did at the last reading.
+struct Since {
+    start_ns: i64,
+    base: TreeTimes,
+    on: bool,
+}
+
 /// A measure of a root: its value, no reading (a listing that failed, or a live tree none of whose
 /// processes could be read), or a root that is gone (not listed, or listed with a later start).
 #[derive(Debug, PartialEq, Eq)]
@@ -70,9 +103,17 @@ pub const SMALL_TREE: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListingFailed;
 
-/// A listing's tree, with its processes by ascending pid and whether one of them runs a container
-/// program.
-type Listed = (Reading<Tree>, (Vec<i32>, bool));
+/// The processes of a listing's tree by ascending pid, whether one of them runs a container program,
+/// and whether one runs Java.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Members {
+    pids: Vec<i32>,
+    container: bool,
+    java: bool,
+}
+
+/// A listing's tree with its processes.
+type Listed = (Reading<Tree>, Members);
 
 /// Lists the process table into a buffer it keeps. In a test build the reading `FailListing`
 /// makes the next N listings fail: the sampler counts the listings it failed and fails another
@@ -81,9 +122,16 @@ pub struct Sampler {
     table: ProcTable,
     fail_listing: fn() -> Option<i64>,
     failed: i64,
-    /// The tree the last [`Sampler::tree`] listed: its processes by ascending pid, and whether
-    /// one of them runs a container program. Empty when that listing failed or its root was gone.
-    last: (Vec<i32>, bool),
+    /// The tree the last [`Sampler::tree`] listed. Empty when that listing failed or its root was
+    /// gone.
+    last: Members,
+    /// That reading left its listing in the table.
+    listed: bool,
+    /// The daemons' processes that worked for the command at some reading, by pid.
+    since: HashMap<i32, Since>,
+    /// The kind of each Java process outside the tree, by pid and start: its main class never
+    /// changes.
+    kinds: HashMap<(i32, i64), Option<Kind>>,
 }
 
 impl Default for Sampler {
@@ -98,7 +146,10 @@ impl Sampler {
             table: ProcTable::new(),
             fail_listing: || hooks::reading("FailListing"),
             failed: 0,
-            last: (Vec::new(), false),
+            last: Members::default(),
+            listed: false,
+            since: HashMap::new(),
+            kinds: HashMap::new(),
         }
     }
 
@@ -128,8 +179,9 @@ impl Sampler {
     /// whole table: one kernel pass per process, so a child forked behind it is seen at the next
     /// reading. Anything but a measured tree is then left to the table.
     pub fn tree(&mut self, root: ProcRoot) -> Reading<Tree> {
+        self.listed = false;
         #[cfg(target_os = "macos")]
-        if self.last.0.len() <= SMALL_TREE
+        if self.last.pids.len() <= SMALL_TREE
             && !self.injected()
             && let Some((tree @ Reading::Measured(_), last)) = walked(&root, SMALL_TREE)
         {
@@ -140,12 +192,61 @@ impl Sampler {
             Ok(procs) => tree_in(procs, &root, |pid| proc::proc_usage(pid).ok()),
             #[cfg(target_os = "macos")]
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                walked(&root, usize::MAX).unwrap_or((Reading::Failed, (Vec::new(), false)))
+                walked(&root, usize::MAX).unwrap_or((Reading::Failed, Members::default()))
             }
-            Err(_) => (Reading::Failed, (Vec::new(), false)),
+            Err(_) => (Reading::Failed, Members::default()),
         };
+        self.listed = matches!(tree, Reading::Measured(_));
         self.last = last;
         tree
+    }
+
+    /// The build daemons that work for the tree the last [`Sampler::tree`] listed, that of `root`,
+    /// measured now. A tree without a Java process has none and costs nothing. Any other takes the
+    /// listing `tree` left, or one of its own after a walk, then the connections of each Java
+    /// process it may lead to and one read of each process found. A listing that fails finds none.
+    pub fn daemons(&mut self, root: &ProcRoot) -> Vec<DaemonPart> {
+        if !self.last.java || (!self.listed && self.listing().is_err()) {
+            self.since.values_mut().for_each(|s| s.on = false);
+            return Vec::new();
+        }
+        self.listed = true;
+        let procs = self.table.entries();
+        let mut ask = Kernel {
+            kinds: &mut self.kinds,
+        };
+        let found = daemons::linked(procs, &self.last.pids, &mut ask);
+        let start = |pid| {
+            let p = procs.iter().find(|p| p.pid == pid);
+            p.map_or(i64::MIN, |p| p.start_ns)
+        };
+        let mut parts = Vec::new();
+        for d in found {
+            let Some(pid) = Pid::new(d.pid.into()) else {
+                continue;
+            };
+            let Some(mut tree) = tree_sum(&d.pids, |pid| proc::proc_usage(pid).ok()) else {
+                continue;
+            };
+            for (pid, t) in &mut tree.times {
+                *t = worked(&mut self.since, pid.get(), start(pid.get()), *t, root);
+            }
+            parts.push(DaemonPart {
+                kind: d.kind,
+                pid,
+                shared: d.shared,
+                kib: tree.kib,
+                times: tree.times,
+            });
+        }
+        let still = |pid: i32| {
+            let mut times = parts.iter().flat_map(|p| &p.times);
+            times.any(|t| t.0.get() == pid)
+        };
+        self.since
+            .iter_mut()
+            .for_each(|(pid, s)| s.on = still(*pid));
+        parts
     }
 
     /// For each root, from one listing, the summed footprint of its descendants, the root itself
@@ -192,6 +293,69 @@ impl Sampler {
     }
 }
 
+/// What the kernel answers of a process's main class, asked once, and of its connections. A process
+/// that cannot be read is no daemon and has no connection.
+struct Kernel<'a> {
+    kinds: &'a mut HashMap<(i32, i64), Option<Kind>>,
+}
+
+impl daemons::Ask for Kernel<'_> {
+    fn kind(&mut self, p: &ProcEntry) -> Option<Kind> {
+        let key = (p.pid, p.start_ns);
+        if let Some(kind) = self.kinds.get(&key) {
+            return *kind;
+        }
+        // One that cannot be read now, as while it starts, is asked again at the next reading.
+        let at = proc::proc_arg_among(p.pid, &daemons::MAIN_CLASSES).ok()?;
+        let kind = at.and_then(Kind::at);
+        self.kinds.insert(key, kind);
+        kind
+    }
+
+    fn links(&mut self, pid: i32) -> Vec<(u16, u16)> {
+        proc::loopback_links(pid).unwrap_or_default()
+    }
+}
+
+/// The times `now` of the daemon's process `pid`, started at `start_ns`, less those it had when it
+/// began to work for the command of `root`. One the command brought about, started after it, counts
+/// from its start the first time; one that left and came back counts afresh, since what it did
+/// meanwhile was another's.
+fn worked(
+    since: &mut HashMap<i32, Since>,
+    pid: i32,
+    start_ns: i64,
+    now: TreeTimes,
+    root: &ProcRoot,
+) -> TreeTimes {
+    const NONE: TreeTimes = TreeTimes {
+        user_ns: 0,
+        sys_ns: 0,
+        page_wait_ns: None,
+    };
+    let known = since.get(&pid).filter(|s| s.start_ns == start_ns);
+    let base = match known {
+        Some(s) if s.on => s.base,
+        None if start_ns >= root.start.0 => NONE,
+        _ => now,
+    };
+    since.insert(
+        pid,
+        Since {
+            start_ns,
+            base,
+            on: true,
+        },
+    );
+    TreeTimes {
+        user_ns: now.user_ns.saturating_sub(base.user_ns),
+        sys_ns: now.sys_ns.saturating_sub(base.sys_ns),
+        page_wait_ns: now
+            .page_wait_ns
+            .map(|p| p.saturating_sub(base.page_wait_ns.unwrap_or(0))),
+    }
+}
+
 /// [`tree_in`] of the processes walked from `root`, at most `most`; `Failed` when one of them may
 /// not be read, `None` when the walk failed or found more.
 #[cfg(target_os = "macos")]
@@ -206,7 +370,7 @@ fn walked(root: &ProcRoot, most: usize) -> Option<Listed> {
     Some((if denied { Reading::Failed } else { tree }, last))
 }
 
-fn name(p: &ProcEntry) -> &[u8] {
+pub(crate) fn name(p: &ProcEntry) -> &[u8] {
     p.name.get(..usize::from(p.name_len)).unwrap_or_default()
 }
 
@@ -218,7 +382,7 @@ fn alive_in(procs: &[ProcEntry], root: &ProcRoot) -> bool {
 }
 
 /// Each listed parent's children.
-fn children(procs: &[ProcEntry]) -> HashMap<i32, Vec<i32>> {
+pub(crate) fn children(procs: &[ProcEntry]) -> HashMap<i32, Vec<i32>> {
     let mut out: HashMap<i32, Vec<i32>> = HashMap::new();
     for p in procs.iter().filter(|p| p.pid != p.ppid) {
         out.entry(p.ppid).or_default().push(p.pid);
@@ -227,7 +391,7 @@ fn children(procs: &[ProcEntry]) -> HashMap<i32, Vec<i32>> {
 }
 
 /// `root` and every process below it, sorted.
-fn descendants(root: i32, children: &HashMap<i32, Vec<i32>>) -> Vec<i32> {
+pub(crate) fn descendants(root: i32, children: &HashMap<i32, Vec<i32>>) -> Vec<i32> {
     let mut out = vec![root];
     let mut seen = HashSet::from([root]);
     let mut i = 0;
@@ -245,22 +409,29 @@ fn descendants(root: i32, children: &HashMap<i32, Vec<i32>>) -> Vec<i32> {
 
 /// The tree of `root` in `procs`, each process read once by `read`; `Failed` when not one of them
 /// could be read, as on macOS for a tree of another user's processes. With it come its processes
-/// and whether one runs a container program, found in one pass over the listing that looks each
-/// such program's pid up in the sorted processes.
+/// and whether one runs a container program or Java, found in one pass over the listing that looks
+/// each such program's pid up in the sorted processes.
 fn tree_in(
     procs: &[ProcEntry],
     root: &ProcRoot,
     read: impl FnMut(i32) -> Option<ProcUsage>,
 ) -> Listed {
     if !alive_in(procs, root) {
-        return (Reading::Exited, (Vec::new(), false));
+        return (Reading::Exited, Members::default());
     }
     let pids = descendants(root.pid.get(), &children(procs));
-    let named = procs
-        .iter()
-        .any(|p| container_program(name(p)) && pids.binary_search(&p.pid).is_ok());
+    let runs = |program: fn(&[u8]) -> bool| {
+        let mut named = procs.iter().filter(|p| program(name(p)));
+        named.any(|p| pids.binary_search(&p.pid).is_ok())
+    };
+    let (container, java) = (runs(container_program), runs(|n| n == daemons::PROGRAM));
     let tree = tree_sum(&pids, read).map_or(Reading::Failed, Reading::Measured);
-    (tree, (pids, named))
+    let members = Members {
+        pids,
+        container,
+        java,
+    };
+    (tree, members)
 }
 
 /// The tree of `pids`, each read once by `read`; `None` when not one of them could be read.
@@ -310,8 +481,8 @@ fn container_program(name: &[u8]) -> bool {
     matches!(name, b"docker" | b"docker-compose" | b"podman")
 }
 
-fn container_in((pids, named): &(Vec<i32>, bool), socket: impl Fn(i32) -> bool) -> bool {
-    *named || pids.iter().any(|&pid| socket(pid))
+fn container_in(last: &Members, socket: impl Fn(i32) -> bool) -> bool {
+    last.container || last.pids.iter().any(|&pid| socket(pid))
 }
 
 /// The host readings of a machine sample (PROTOCOL.md section 23.2) and its two clocks. The
@@ -1267,7 +1438,7 @@ mod tests {
             // An exited process keeps its times and no footprint.
             let exited = |t: &Tree| t.times.iter().any(|(p, u)| *p != r.pid && u.user_ns > 0);
             let done = matches!(&tabled.0, Reading::Measured(t) if exited(t))
-                && proc::proc_usage(tabled.1.0[1]).is_ok_and(|u| u.footprint_kib == 0);
+                && proc::proc_usage(tabled.1.pids[1]).is_ok_and(|u| u.footprint_kib == 0);
             if done && stepped.as_ref() == Some(&tabled) || std::time::Instant::now() > end {
                 break (stepped, tabled);
             }
@@ -1275,7 +1446,7 @@ mod tests {
         };
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(tabled.1.0.len(), 2, "sleep and its exited child");
+        assert_eq!(tabled.1.pids.len(), 2, "sleep and its exited child");
         assert_eq!(stepped, Some(tabled));
 
         let jobs = "sleep 60 & ".repeat(SMALL_TREE);
@@ -1286,7 +1457,7 @@ mod tests {
             assert!(std::time::Instant::now() < end, "the sleeps did not start");
         }
         let large = walked(&r, SMALL_TREE);
-        for pid in &s.last.0 {
+        for pid in &s.last.pids {
             let _ = crate::store::spawn(Command::new("kill").arg(pid.to_string())).wait();
         }
         child.wait().unwrap();
@@ -1322,7 +1493,7 @@ mod tests {
         let me = listed(std::process::id());
         let mut s = Sampler::new();
         // As after a large tree, which macOS does not walk.
-        s.last.0 = vec![0; SMALL_TREE + 1];
+        s.last.pids = vec![0; SMALL_TREE + 1];
         crate::store::counted();
         let tree = s.tree(ProcRoot { ..me });
         let client = (s.container_client(), s.container_client());
@@ -1353,6 +1524,126 @@ mod tests {
         let mut s = Sampler::new();
         assert_eq!(s.alive(ProcRoot { ..gone }), Ok(false));
         assert_eq!(s.tree(gone), Reading::Exited);
+    }
+
+    /// What a process of a daemon counts for its run: nothing of what it did before it was linked,
+    /// everything when the command brought it about, and nothing of what it did while it worked for
+    /// someone else; a reused pid is a new process. Mutations: count an older process whole (the
+    /// first row reads 5 s); take no new base when one comes back (the fourth reads 3 s); tell
+    /// processes by pid alone (the last reads 0).
+    #[test]
+    fn a_daemons_times_count_from_its_link() {
+        let (root, mut since) = (root(10, 100 * S), HashMap::new());
+        let t = |s: u64| TreeTimes {
+            user_ns: s * 1_000_000_000,
+            sys_ns: s,
+            page_wait_ns: Some(s),
+        };
+        let mut read = |start_s: i64, now, linked: bool| {
+            let got = worked(&mut since, 7, start_s * S, t(now), &root);
+            since.values_mut().for_each(|s| s.on = linked);
+            got
+        };
+        assert_eq!(read(50, 5, true), t(0), "older than the command");
+        assert_eq!(read(50, 6, false), t(1));
+        assert_eq!(read(50, 8, true), t(0), "away between the two");
+        assert_eq!(read(50, 9, true), t(1));
+        assert_eq!(read(101, 4, true), t(4), "a new process under its pid");
+        assert_eq!(read(101, 6, true), t(6));
+    }
+
+    /// The part of a process of [`a_linked_daemon_is_measured`], which starts this program under the
+    /// name `java`: the daemon listens, says its port, works and holds 64 MiB, then works once more
+    /// for every line it reads; a client connects to the port it is given and waits.
+    #[test]
+    fn plays_java() {
+        use std::io::{BufRead, Read};
+        let Ok(part) = std::env::var("EVENKEEL_TEST_JAVA") else {
+            return;
+        };
+        let work = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(150);
+            while std::time::Instant::now() < end {}
+        };
+        if let Ok(port) = part.parse::<u16>() {
+            let link = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            eprintln!("up");
+            let _ = std::io::stdin().read_to_end(&mut Vec::new());
+            return drop(link);
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let held = vec![1u8; 64 << 20];
+        work();
+        eprintln!("port {}", listener.local_addr().unwrap().port());
+        let link = listener.accept().unwrap();
+        for _ in std::io::stdin().lock().lines() {
+            work();
+            eprintln!("worked");
+        }
+        assert_eq!((held[held.len() - 1], link.1.ip().is_loopback()), (1, true));
+    }
+
+    /// A daemon outside the tree is found by its connection and measured: its memory whole, its time
+    /// from the link on. It is gone with the client. The program is this test's own, started as
+    /// `java` with Gradle's main class among its arguments. Mutations: search the tree alone, and no
+    /// daemon is found; take a daemon's times whole, and the first reading has over 100 ms.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_linked_daemon_is_measured() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Child, Stdio};
+        let dir = std::env::temp_dir().join(format!("evenkeel-java-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let java = dir.join("java");
+        std::fs::copy(std::env::current_exe().unwrap(), &java).unwrap();
+        let start = |part: &str, args: &[&str]| {
+            let mut c = Command::new(&java);
+            c.args(["--exact", "memsample::tests::plays_java", "--nocapture"]);
+            c.args(args).env("EVENKEEL_TEST_JAVA", part);
+            c.stdin(Stdio::piped()).stdout(Stdio::null());
+            let mut child = crate::store::spawn(c.stderr(Stdio::piped()));
+            let said = BufReader::new(child.stderr.take().unwrap()).lines();
+            (child, said)
+        };
+        let user = |parts: &[DaemonPart]| parts[0].times.iter().map(|t| t.1.user_ns).sum::<u64>();
+        let end = |mut c: Child| {
+            drop(c.stdin.take());
+            c.wait().unwrap()
+        };
+        let (mut daemon, mut said) = start("daemon", &daemons::MAIN_CLASSES[..1]);
+        let port = said.next().unwrap().unwrap().replace("port ", "");
+        let (client, mut up) = start(&port, &[]);
+        assert_eq!(up.next().unwrap().unwrap(), "up");
+        let (r, mut s) = (listed(client.id()), Sampler::new());
+        let mut read = || (s.tree(r), s.daemons(&r));
+        let (tree, first) = read();
+        daemon.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+        assert_eq!(said.next().unwrap().unwrap(), "worked");
+        let (_, then) = read();
+        end(client);
+        let after = read();
+        end(daemon);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let of = |p: &DaemonPart| (p.kind, p.shared, p.times.len());
+        assert_eq!(
+            first.iter().map(of).collect::<Vec<_>>(),
+            [(Kind::Gradle, false, 1)]
+        );
+        assert!(first[0].kib >= 64 << 10 && user(&first) == 0, "{first:?}");
+        assert!(
+            (100_000_000..1_000_000_000).contains(&user(&then)),
+            "{then:?}"
+        );
+        assert_eq!(after, (Reading::Exited, vec![]));
+        let Reading::Measured(mut tree) = tree else {
+            panic!("the client's tree was not read");
+        };
+        let (own, part) = (tree.kib, first.into_iter().next().unwrap());
+        let whole = own + part.kib;
+        tree.add(part);
+        assert_eq!((tree.kib, tree.footprint), (whole, Mib(whole >> 10)));
+        assert!(tree.times.is_sorted_by_key(|t| t.0) && tree.times.len() == 2);
     }
 
     // A live childless root reads 0 and is alive with its start, not with an earlier one.

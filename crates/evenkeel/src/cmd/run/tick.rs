@@ -1,5 +1,6 @@
 //! A run's tick while its command runs (PROTOCOL.md section 23.1): every second a listing of the
-//! command's tree, and every second listing its hold rewritten from it, the run's part in the
+//! command's tree and of the build daemons that work for it, and every second listing its hold
+//! rewritten from it, the run's part in the
 //! shared machine sample inside a brief section entry, and the watchdog's act on the detector.
 //! One thread: the run's event loop calls it on its 1 s timer, and its buffers are kept.
 
@@ -202,12 +203,12 @@ impl<'a> Tick<'a> {
     pub fn second(&mut self, child: &Child, io: &mut Io) {
         hooks::panic_at("sampler");
         self.listings = self.listings.saturating_add(1);
-        let tree = self.sampler.tree(self.root);
+        let (tree, daemons) = self.measure();
         let read = match &tree {
             Reading::Measured(t) => Some(Kib(t.kib)),
             Reading::Failed | Reading::Exited => None,
         };
-        self.m.peak.listing(read);
+        self.m.peak.listing(read, daemons);
         if let Some(m) = read
             .filter(|_| self.a.need > Mib(0))
             .map(|k| Mib(k.0 >> 10))
@@ -296,6 +297,40 @@ impl<'a> Tick<'a> {
         {
             self.m.stopped = Some(s);
         }
+    }
+
+    /// The command's tree with the build daemons that work for it counted in, which the hold then
+    /// names, and their part of the footprint. A daemon other builds share belongs to the oldest run
+    /// that counts it, so that no two holds show the same memory.
+    fn measure(&mut self) -> (Reading<Tree>, Kib) {
+        let mut tree = self.sampler.tree(self.root);
+        self.body.daemons.clear();
+        let mut kib = Kib(0);
+        let Reading::Measured(t) = &mut tree else {
+            return (tree, kib);
+        };
+        let mut parts = self.sampler.daemons(&self.root);
+        if parts.iter().any(|p| p.shared) {
+            let taken = self.taken();
+            parts.retain(|p| !(p.shared && taken.contains(&p.pid)));
+        }
+        for part in parts {
+            self.body.daemons.push(part.pid);
+            kib.0 = kib.0.saturating_add(part.kib);
+            t.add(part);
+        }
+        (tree, kib)
+    }
+
+    /// The daemons the live holds older than this run's count.
+    fn taken(&self) -> Vec<Pid> {
+        let live = self.a.engine.store().live_holds_unlocked();
+        let (now, me) = (RealClock.now().wall, self.a.name);
+        let before = |h: &LiveHold| (h.name.start_ns, h.name.pid) < (me.start_ns, me.pid);
+        let live = live.unwrap_or_default().into_iter();
+        let older = live.filter(before).filter_map(|h| h.body);
+        let counting = older.filter(|b| !b.child_exited && fresh(b.sampled_ns, now));
+        counting.flat_map(|b| b.daemons).collect()
     }
 
     /// Writes `child_exited` once the command has been reaped, and returns what the ticks

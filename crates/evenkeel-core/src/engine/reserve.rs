@@ -122,6 +122,7 @@ pub(crate) mod tests {
             trimmed: false,
             target: None,
             forced: false,
+            daemons: Vec::new(),
         };
         f(&mut b);
         LiveHold {
