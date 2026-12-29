@@ -10,8 +10,8 @@ release could change anything, and this file says what it changed.
 
 ### Added
 
-- `robosled stats --fit` prints how many of each of the five heaviest well-known commands (`npm test`,
-  `cargo test`, ...) have room to start at once on this machine when no other Robosled command runs, from their
+- `evenkeel stats --fit` prints how many of each of the five heaviest well-known commands (`npm test`,
+  `cargo test`, ...) have room to start at once on this machine when no other Evenkeel command runs, from their
   learned or pinned needs, as a block to share: it holds no label and so no repository's name
   ([README](README.md#how-many-of-a-command-fit)).
 
@@ -26,8 +26,8 @@ release could change anything, and this file says what it changed.
 
 ### Added
 
-- `robosled cancel` ends a run that was sent to another machine of the pool, there and here, and one that
-  still asks the other machines. `robosled status` gives such runs an id, which `cancel` takes; `--label` finds
+- `evenkeel cancel` ends a run that was sent to another machine of the pool, there and here, and one that
+  still asks the other machines. `evenkeel status` gives such runs an id, which `cancel` takes; `--label` finds
   waiting runs only. In `status --json` the id is `sent[].id`. A run that still asks is listed too, with
   `sent[].asking`, and its `host` then names every machine it asks.
   When the other machine does not confirm within 10 s, the run says that it may still be running there.
@@ -45,21 +45,21 @@ release could change anything, and this file says what it changed.
   that `env_files_to` of `[pool]` names and no other, and are deleted there with the run's workspace
   ([`PROTOCOL.md` section 25.9](PROTOCOL.md#259-env-files)). Meant for development and test values, not for
   production keys.
-- In a Linux virtual machine Robosled can count the memory its host uses: a program on the host writes
-  two figures to `/run/robosled/host-memory`, and while they are at most 3 minutes old the machine's
+- In a Linux virtual machine Evenkeel can count the memory its host uses: a program on the host writes
+  two figures to `/run/evenkeel/host-memory`, and while they are at most 3 minutes old the machine's
   memory, the free memory and the reserve are the host's
   ([`PROTOCOL.md` section 5.1](PROTOCOL.md#51-the-machines-memory)). Without the file nothing changes.
   Where the virtual machine may take much less than its host has, a high reserve can hold back every job.
-- `robosled status --json` gives the machine's short name, as the optional `machine` (up to 12 letters
-  and digits of its host name, in upper case), and how many logical CPUs are available to Robosled, as
+- `evenkeel status --json` gives the machine's short name, as the optional `machine` (up to 12 letters
+  and digits of its host name, in upper case), and how many logical CPUs are available to Evenkeel, as
   the optional `cpus`. Both are information only: admission does not read them.
 
 ### Changed
 
-- The agent hook now also refuses commands that are already under `robosled run`, when their label may leave
-  this machine. As before, it refuses once and offers another line. `A=1 robosled run ...` is offered with
-  `--needs-env A`. After a command it does not follow, as in `npm ci && robosled run ...`, the offer has
-  `--where local`. `robosled run ...` alone on its line passes, unless the
+- The agent hook now also refuses commands that are already under `evenkeel run`, when their label may leave
+  this machine. As before, it refuses once and offers another line. `A=1 evenkeel run ...` is offered with
+  `--needs-env A`. After a command it does not follow, as in `npm ci && evenkeel run ...`, the offer has
+  `--where local`. `evenkeel run ...` alone on its line passes, unless the
   line has braces, a comment or `$(...)`. The hook comes with the plugin, which has to be updated too.
 - The pool's protocol is 3: the machines of one pool need the same version of it. One with another
   takes no run.
@@ -79,12 +79,12 @@ release could change anything, and this file says what it changed.
   that is awake with its lid closed, on an external display, does.
 - A `--restart=yes` run whose machine is lost goes back into the queue here once its command there has
   ended. It ended with 69, and still does when its label has `no_restart = true`.
-- The line `robosled: left on this machine: ...` is gone. The new last line of a sent run names
+- The line `evenkeel: left on this machine: ...` is gone. The new last line of a sent run names
   the secret-looking files that stayed.
-- `robosled setup --apply` skips an agent that has the plugin for the user, and says what it waits for
-  while it asks an agent. A plugin enabled for one project only does not count, and `robosled doctor`
+- `evenkeel setup --apply` skips an agent that has the plugin for the user, and says what it waits for
+  while it asks an agent. A plugin enabled for one project only does not count, and `evenkeel doctor`
   names it as such.
-- `robosled doctor` says "no answer", and why, of a pool peer when `ssh` fails or its 10 s run out, where
+- `evenkeel doctor` says "no answer", and why, of a pool peer when `ssh` fails or its 10 s run out, where
   it said "unreachable": `ssh` ends the same way when the command there was killed.
 - With `[telemetry]` on, the local record says what was compared when a run was sent or kept here (`sent`,
   `declined`), and how a sent one ended and how long it took (`returned`).
@@ -104,15 +104,15 @@ release could change anything, and this file says what it changed.
   workspaces, and a stamp that `prepare` had replaced by a link, could reach outside in the same way.
 - Ctrl-C and other signals end a run at once while it is packed or sent to another machine. They used to
   wait for the end of that step.
-- `robosled setup --apply` no longer stops at an agent that refuses the plugin it already has, which kept
+- `evenkeel setup --apply` no longer stops at an agent that refuses the plugin it already has, which kept
   the next agent from the hook. The undo lines, and the README's, remove the marketplace too.
-- `robosled quiet` refuses a job whose command has ended and a run outside the budget. A mark on one
+- `evenkeel quiet` refuses a job whose command has ended and a run outside the budget. A mark on one
   could hold the whole queue for as long as anything it had started still ran.
 - A waiting run that was stopped (Ctrl-Z) or starved for more than 3 s just before it tried to start no
   longer counts that time as watched: it could start ahead of a live run whose turn it was.
-- `robosled start` says when the run started in its turn, where it said that the run was cancelled or had
+- `evenkeel start` says when the run started in its turn, where it said that the run was cancelled or had
   finished, and no longer names another job of the same process.
-- `robosled watch` and `robosled memory` keep the other setting in the file when they cannot read its
+- `evenkeel watch` and `evenkeel memory` keep the other setting in the file when they cannot read its
   value, where they dropped it.
 - The Linux archives report an input/output error as "I/O error", the words of their C library. They said
   "i/O error".
@@ -121,26 +121,26 @@ release could change anything, and this file says what it changed.
 
 ### Changed
 
-- `robosled report` shows no need for a label with nothing measured, as `robosled stats` does, where it
+- `evenkeel report` shows no need for a label with nothing measured, as `evenkeel stats` does, where it
   showed 1 MiB.
 - A run is sent to a peer also when the names of the secret-looking files it leaves here come to over
   1 MiB in all; it used to go back to the queue each time.
 - The telemetry event `trim` leaves out `footprint_mib` when the tick could not read the command's
   processes, where it said 0.
 - A bad size in the needs file is shown as written: a backslash in it was escaped twice.
-- The README says how to run work in a systemd unit or under a cgroup's memory limit, where Robosled
-  counts memory twice or too strictly. `robosled trim --help` says that a later `--to` can raise a
+- The README says how to run work in a systemd unit or under a cgroup's memory limit, where Evenkeel
+  counts memory twice or too strictly. `evenkeel trim --help` says that a later `--to` can raise a
   trimmed reservation again, up to the need asked.
-- `robosled memory` with nothing to set exits 0 when it cannot read the running jobs: it says so and
+- `evenkeel memory` with nothing to set exits 0 when it cannot read the running jobs: it says so and
   prints the reserve. It refused with 75.
-- `robosled doctor` says "not installed or disabled" of a plugin, how a failed probe ended in words, and
-  that a pool peer was reached when only `robosled version` failed there.
+- `evenkeel doctor` says "not installed or disabled" of a plugin, how a failed probe ended in words, and
+  that a pool peer was reached when only `evenkeel version` failed there.
 
 ### Fixed
 
 - A labelled run no longer hangs when `needs.toml` is a FIFO: like any file there that is not a
   regular one, it is named in a notice and ignored. A link to `/dev/null` now gets that notice too.
-- `robosled status` no longer names a job that has just ended as the watchdog's next victim.
+- `evenkeel status` no longer names a job that has just ended as the watchdog's next victim.
 - A label with a backslash is escaped once, not twice, in a message about its needs entry.
 - A waited run whose hold was removed under it no longer ends with what its label's next run reserves:
   the run log has no line of it.
@@ -151,19 +151,19 @@ release could change anything, and this file says what it changed.
 
 - The hook script can answer Gemini CLI and Copilot CLI in the format each documents.
   `docs/agent-setup.md` says how to register it by hand. It is not tested in either program, so
-  `robosled setup` does not install it.
+  `evenkeel setup` does not install it.
 
 ### Changed
 
 - The `testhooks` feature, which is for this repository's tests, no longer builds from crates.io.
 - `install.sh` says that gh could not verify the archive, and points at gh's error, where it said that
   the archive had no provenance.
-- `robosled stats` says "keeps its need" for a label whose runs never release memory early: one
+- `evenkeel stats` says "keeps its need" for a label whose runs never release memory early: one
   pinned in `needs.toml`, or one that ran container work.
-- `robosled trim` no longer says that a run did not answer when its hold has just ended, nor that a
+- `evenkeel trim` no longer says that a run did not answer when its hold has just ended, nor that a
   hold kept at the need it asked for reserves "more if it uses more".
 - On macOS a run reads a command of up to 16 processes without listing every process of the machine.
-  On an idle MacBook Air that about halved Robosled's own CPU time for a command of one process, cut
+  On an idle MacBook Air that about halved Evenkeel's own CPU time for a command of one process, cut
   it by about 30 % for one of 11, and took about 0.9 MiB off its memory. `PROTOCOL.md` section 20 now
   allows this walk everywhere, not only where a sandbox denies the listing; what a run measures does
   not change.
@@ -172,14 +172,14 @@ release could change anything, and this file says what it changed.
 
 - The hook no longer refuses a call that Codex only reviews: that used up the one refusal, and the
   real call after it ran unguarded.
-- `robosled quiet` and `robosled no-stop` on a machine where nothing has run no longer speak only of
+- `evenkeel quiet` and `evenkeel no-stop` on a machine where nothing has run no longer speak only of
   waiting tickets: a running job can be marked too.
 - A run sent to another machine of the pool now leaves untracked secret-looking files on this one in
   any letter case (`KEY.PEM`), and an untracked `.env*` directory (`.envs/`), and names them. Before,
   they travelled without a word. Sending a run now needs git 2.25 or newer on this machine.
 - A run in a git directory that a repository carries among its files is no longer offered to the
   pool, and git no longer reads that directory's configuration for it (git 2.38 or newer).
-- The first offer to a machine where Robosled had never run made its state directory with the umask's
+- The first offer to a machine where Evenkeel had never run made its state directory with the umask's
   mode, so that machine declined every offer and its own runs went unbudgeted. It is now made 0700.
   A directory already made so needs `chmod 700`.
 - A peer that writes without end no longer holds up a waiting or sent run, which could then not be
@@ -206,13 +206,13 @@ release could change anything, and this file says what it changed.
 
 ### Added
 
-- From this release on, Robosled is published on PyPI (`pipx install robosled`, `uvx robosled`),
+- From this release on, Evenkeel is published on PyPI (`pipx install robosled`, `uvx evenkeel`),
   with the release's own binaries, and on crates.io (`cargo install --locked robosled`).
 
 ### Fixed
 
-- The agent skill skipped `robosled setup` when Robosled was already installed, so an agent left
-  the hook uninstalled; it now runs `setup`, and skips `setup --apply` when `robosled doctor` says
+- The agent skill skipped `evenkeel setup` when Evenkeel was already installed, so an agent left
+  the hook uninstalled; it now runs `setup`, and skips `setup --apply` when `evenkeel doctor` says
   the plugin is installed for each agent.
 
 ## v1.0.1 (2026-12-15)
@@ -220,74 +220,74 @@ release could change anything, and this file says what it changed.
 ### Fixed
 
 - On macOS, agents whose sandbox denies the VM sysctls can now use Mach memory readings.
-  With another job running, Robosled waits for a new sample when a cached reading would
+  With another job running, Evenkeel waits for a new sample when a cached reading would
   leave less than one cold start free. A job using `--no-wait` can refuse in that case. Such a
   wait shows as the reason `memory_refresh` in telemetry and as "waiting for a fresh memory
   reading" in `status`. `status` and `doctor` now report the headroom inside such a sandbox too.
 - When macOS denies the system-wide process list but allows access to the command's
-  descendants, Robosled now measures their combined footprint for the live reservation
+  descendants, Evenkeel now measures their combined footprint for the live reservation
   and the next run of the same label.
 - On Linux, a run sent to another machine of the pool could carry a file's staged contents instead
   of an edit of the same size made in the second of its `git add`; it now carries the edit.
 - Two `pool send` runs by the same user at once could ship a snapshot without the user's index, or
   an empty tree, when the index file was more than an hour old: the cleanup of old snapshot files
   removed the new copy. It now judges a file by when it was written.
-- On macOS, a nested run whose inherited `ROBOSLED_HOLD` names another user's process, with this
+- On macOS, a nested run whose inherited `EVENKEEL_HOLD` names another user's process, with this
   run not below it, now queues as an ordinary request instead of passing through.
 
 ## v1.0.0 (2026-12-14)
 
-coreslot is now **Robosled**, and this is its first release under the name. From 1.0.0 the on-disk
+coreslot is now **Evenkeel**, and this is its first release under the name. From 1.0.0 the on-disk
 format (8) and the command line are frozen: a change that breaks either waits for 2.0.
 
-Before the release it was measured against no Robosled in two pre-registered runs (16 agents on a
+Before the release it was measured against no Evenkeel in two pre-registered runs (16 agents on a
 16 GiB Mac, 19 in WSL2 on a Windows PC; every claim held in 10 of 10 pairs) and a Linux burn-in on five
 machines: [docs/measured.md](docs/measured.md).
 
-### Renamed to Robosled
+### Renamed to Evenkeel
 
-Every name a user meets changes, and Robosled reads none of the old ones: there is no alias, no
+Every name a user meets changes, and Evenkeel reads none of the old ones: there is no alias, no
 fallback and no copy of the old state.
 
-| What | coreslot | Robosled |
+| What | coreslot | Evenkeel |
 |---|---|---|
-| Command | `coreslot` | `robosled` |
-| Environment | `CORESLOT_*` (`CORESLOT_STATE_DIR`, `CORESLOT_HOLD`, …) | `ROBOSLED_*`, same suffixes |
-| State directory | `~/Library/Application Support/coreslot/`, `~/.local/state/coreslot/` | `…/robosled/` on both |
-| Configuration | `~/.config/coreslot/` | `~/.config/robosled/` |
-| Plugin | `coreslot@coreslot`, state in `~/.local/state/coreslot-claude-code/` | `robosled@robosled`, `~/.local/state/robosled-claude-code/` |
-| Homebrew | `core-slot/tap/coreslot`, cask `coreslot-menubar` | `robosled/tap/robosled`, cask `robosled-menubar` |
-| Menu bar app | `coreslot.app` | `Robosled.app` (preferences, login item and saved hosts start empty) |
-| Release archives | `coreslot_<v>_<sys>.tar.gz` | `robosled_<v>_<sys>.tar.gz` |
+| Command | `coreslot` | `evenkeel` |
+| Environment | `CORESLOT_*` (`CORESLOT_STATE_DIR`, `CORESLOT_HOLD`, …) | `EVENKEEL_*`, same suffixes |
+| State directory | `~/Library/Application Support/coreslot/`, `~/.local/state/coreslot/` | `…/evenkeel/` on both |
+| Configuration | `~/.config/coreslot/` | `~/.config/evenkeel/` |
+| Plugin | `coreslot@coreslot`, state in `~/.local/state/coreslot-claude-code/` | `evenkeel@evenkeel`, `~/.local/state/evenkeel-claude-code/` |
+| Homebrew | `core-slot/tap/coreslot`, cask `coreslot-menubar` | `robosled/tap/robosled`, cask `evenkeel-menubar` |
+| Menu bar app | `coreslot.app` | `Evenkeel.app` (preferences, login item and saved hosts start empty) |
+| Release archives | `coreslot_<v>_<sys>.tar.gz` | `evenkeel_<v>_<sys>.tar.gz` |
 | Repository | `core-slot/coreslot` | `robosled/robosled` |
 
 **Once, to move from coreslot:**
 
-1. Install Robosled: `curl -fsSL https://raw.githubusercontent.com/robosled/robosled/main/install.sh | sh`,
+1. Install Evenkeel: `curl -fsSL https://raw.githubusercontent.com/robosled/robosled/main/install.sh | sh`,
    or `brew install robosled/tap/robosled`.
 2. Move `config.toml`, `needs.toml` and `claude-code-shapes.json` from `~/.config/coreslot/` to
-   `~/.config/robosled/` if you set them; any of them you do not move starts over from the default.
-3. Run `robosled setup` and the commands it prints for your agents.
+   `~/.config/evenkeel/` if you set them; any of them you do not move starts over from the default.
+3. Run `evenkeel setup` and the commands it prints for your agents.
 4. Remove coreslot: `brew uninstall coreslot` (or delete the binary), `claude plugin uninstall
    coreslot@coreslot`, `brew uninstall --cask coreslot-menubar`, `brew untap core-slot/tap`, then,
    once nothing of coreslot runs, its state directory, `~/.config/coreslot/` and
    `~/.local/state/coreslot-claude-code/`.
-5. On every machine of a pool, install Robosled too: a peer that still has only coreslot answers
-   `command not found`, and `robosled doctor` names it.
+5. On every machine of a pool, install Evenkeel too: a peer that still has only coreslot answers
+   `command not found`, and `evenkeel doctor` names it.
 
 Learned needs start over: each command waits for the cold-start default until its first counted run
-under Robosled. Do not run coreslot and Robosled side by side for long: each keeps its own budget and
+under Evenkeel. Do not run coreslot and Evenkeel side by side for long: each keeps its own budget and
 neither sees the other's runs.
 
 ### Added
 
-- `robosled setup` prints the commands that install the plugin for Claude Code and Codex, for those
+- `evenkeel setup` prints the commands that install the plugin for Claude Code and Codex, for those
   on `PATH`, and the paragraph every other agent adds to its instructions file
-  ([docs/agent-setup.md](docs/agent-setup.md)). `robosled setup --apply` runs those commands, each with stdin
+  ([docs/agent-setup.md](docs/agent-setup.md)). `evenkeel setup --apply` runs those commands, each with stdin
   `/dev/null`, stops at the first that fails (exit 1), then runs `doctor`. It also prints how to undo
   each install. It never runs `npx`, edits a
   file or uses `sudo`.
-- A skill, `skills/robosled/SKILL.md`, for agents that load Agent Skills:
+- A skill, `skills/evenkeel/SKILL.md`, for agents that load Agent Skills:
   `npx skills add robosled/robosled`.
 - The plugin works in Codex as it does in Claude Code: one plugin, one hook, refused once per
   session and subagent. Codex runs the hook once you trust it in `/hooks`, and again after each
@@ -296,9 +296,9 @@ neither sees the other's runs.
   (from the agent's own `plugin list --json`, given 10 s), and whether `python3`, which the hook runs
   with, is there and 3.9 or newer. It never changes the exit status.
 - `doctor` has a `pool` section when `[pool]` names machines: per machine, the version it answers
-  with, or that it is unreachable, has no `robosled` on its `PATH` or speaks another format.
+  with, or that it is unreachable, has no `evenkeel` on its `PATH` or speaks another format.
 - After a run that waited or was stopped, one line on stderr says what its label peaked at and what
-  its next run reserves (`robosled: <label> peaked at <size>; its next run reserves <size>`), or that
+  its next run reserves (`evenkeel: <label> peaked at <size>; its next run reserves <size>`), or that
   its need is fixed by `--mem` or a pin. A run admitted at once prints nothing new.
 - `install.sh` installs the release for this machine into `~/.local/bin` (or `--to DIR`), never with
   `sudo`: it checks the archive against `checksums.txt` and, when `gh` 2.102.0 or newer holds a
@@ -309,9 +309,9 @@ neither sees the other's runs.
 
 ### Changed
 
-- The memory-stop line says the stop is not a failure of the command's code and that Robosled runs it
+- The memory-stop line says the stop is not a failure of the command's code and that Evenkeel runs it
   again by itself, so an agent does not run it again.
-- `robosled --help` opens with what Robosled is and ends with the repository's address; `doctor
+- `evenkeel --help` opens with what Evenkeel is and ends with the repository's address; `doctor
   --help` explains `--clear` and `--reset`.
 - The plugin's messages name no agent, and its README drops the lines about versions before 0.5. It
   says what happens without `python3`: the hook cannot run, the command runs unguarded, and `doctor`
@@ -322,7 +322,7 @@ neither sees the other's runs.
 
 ### Upgrading from an older coreslot
 
-Robosled reads no coreslot state, configuration or environment, so the upgrade notes of coreslot 0.15,
+Evenkeel reads no coreslot state, configuration or environment, so the upgrade notes of coreslot 0.15,
 0.16 and 0.17 do not apply: a machine that moves from any coreslot starts with an empty state directory.
 Those notes stay in the coreslot entries below.
 

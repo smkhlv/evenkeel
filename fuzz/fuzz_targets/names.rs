@@ -2,8 +2,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use robosled_core::spec::{HoldName, TicketId};
-use robosled_core::wire::names::TicketName;
+use evenkeel_core::spec::{HoldName, TicketId};
+use evenkeel_core::wire::names::TicketName;
 
 fuzz_target!(|name: &[u8]| {
     if let Some(id) = TicketId::parse(name) {

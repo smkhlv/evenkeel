@@ -8,7 +8,7 @@ Report it privately, by either route:
   (GitHub's private vulnerability reporting);
 - by e-mail to [mikhail.nezhinsky@gmail.com](mailto:mikhail.nezhinsky@gmail.com).
 
-Please do not open a public issue for it. Include the robosled version (`robosled version`), the
+Please do not open a public issue for it. Include the evenkeel version (`evenkeel version`), the
 operating system and architecture, and the smallest sequence of commands that shows the problem.
 
 You will get a first answer within 7 days, in the advisory thread or by e-mail. A confirmed issue
@@ -19,28 +19,28 @@ The latest 1.x release is supported.
 
 ## Threat model
 
-robosled is **cooperative admission control for one user on one host**. It is not a security
+evenkeel is **cooperative admission control for one user on one host**. It is not a security
 boundary and does not enforce anything.
 
 - **Cooperative.** A process is admitted because it asked. Nothing stops a process that never
-  asks, or one that uses more memory than its need: robosled sets no cgroup limit. Its watchdog
-  kills only a command that its own `robosled run` started and has not reaped, by `SIGKILL` to the
+  asks, or one that uses more memory than its need: evenkeel sets no cgroup limit. Its watchdog
+  kills only a command that its own `evenkeel run` started and has not reaped, by `SIGKILL` to the
   command's own process group.
 - **Same user, trusted.** The state directory belongs to one user, and every process of that user
   can read and write it. Any same-user process can fill a hold with false numbers, keep a hold
-  it never releases, stop inside the admission section and block every admission (`robosled status`
-  names it), or corrupt the state, `watch.json` included. robosled detects many forms of corruption and fails open or refuses, but it
+  it never releases, stop inside the admission section and block every admission (`evenkeel status`
+  names it), or corrupt the state, `watch.json` included. evenkeel detects many forms of corruption and fails open or refuses, but it
   does not defend against a hostile process of the same user. Such a process already has the
   user's whole account.
 - **A sandbox that can write the state directory.** An agent sandbox that is given write access to
   the state directory lets a process inside it act on runs outside it: through the files there it
   can stop a run's command (a stop list in `watch.json`), force-start a waiting run (`start/`) or
-  hold back every admission (`quiet/`). Each is write access of the same, trusted user, and robosled
+  hold back every admission (`quiet/`). Each is write access of the same, trusted user, and evenkeel
   adds no control against it: grant a sandbox that access only where its processes may act on all
   of the user's jobs.
 - **One host, one user.** Never share the state directory across users or hosts. Locks on network
   filesystems are not host-local, and a second user's processes are not part of the budget.
-  robosled refuses a state directory on a network, FUSE or VM-shared filesystem (NFS, SMB, AFP,
+  evenkeel refuses a state directory on a network, FUSE or VM-shared filesystem (NFS, SMB, AFP,
   WebDAV, macFUSE, 9p, vboxsf, Ceph, AFS). Multi-user hosts are not supported.
 - **A pool sends `.env` files only where its owner allows.** A label's `env_files` names exact files, and `[pool]
   env_files_to` the machines that may get them; both are in the configuration directory, which a cloned repository cannot
@@ -51,7 +51,7 @@ boundary and does not enforce anything.
   other disk until the next session there, which may be long.
 - **A pool runs what its owner's machines send.** With `[pool]` naming other machines, a run whose
   label's `where` or `--where auto` lets it go is sent over `ssh`, as the user `ssh` logs in as
-  there, and `robosled pool-serve` there runs what the session asks: the command, and the label's
+  there, and `evenkeel pool-serve` there runs what the session asks: the command, and the label's
   `prepare` and the command lines in its `needs` from the sending machine's `needs.toml`. Those of
   `needs` run on every machine asked, this one too, when it is asked: before the run is admitted,
   outside the memory budget, and also where the run then does not go. A peer so runs what an opted-in run of the
@@ -68,7 +68,7 @@ boundary and does not enforce anything.
   once committed travels with the history. A
   directory of another such name, `id_map/` or `certs.pem/`, travels like any other. Of the
   environment only the variables that the label's `env` in `needs.toml` names travel, on the session's
-  stdin and into the command's environment there, never into an argument list; Robosled
+  stdin and into the command's environment there, never into an argument list; Evenkeel
   prints their names alone. On this machine they pass through a file without a name in the state directory
   while a workspace is prepared ahead, and a hash of them is in the key that the peer keeps with a workspace,
   from which a short or guessable value can be found by trying. `ssh` gets `HOME`, `USER`, `PATH` and `SSH_AUTH_SOCK` alone, with agent and
@@ -80,32 +80,32 @@ boundary and does not enforce anything.
 The full rules are in
 [`PROTOCOL.md` section 4](PROTOCOL.md#4-state-directory-and-filesystem-policy); in short:
 
-- The directory is `~/Library/Application Support/robosled/` on macOS and `~/.local/state/robosled/`
+- The directory is `~/Library/Application Support/evenkeel/` on macOS and `~/.local/state/evenkeel/`
   elsewhere, where `~` comes from the password database (`getpwuid(getuid())`), never from `$HOME`
-  or `XDG_*`. When that lookup reports no entry for the uid, or finds no `/etc/passwd`, robosled
+  or `XDG_*`. When that lookup reports no entry for the uid, or finds no `/etc/passwd`, evenkeel
   asks NSS by running `getent` from a fixed system path, never one found through `$PATH`. This
   matters most to a static build for Linux (the release archives, linked with musl), which reads
   `/etc/passwd` alone; a build against glibc has asked NSS already. `getent` inherits the environment deliberately: a
   variable that changes NSS (an `LD_PRELOAD` of nss_wrapper) changes its answer as it changes
   `getpwuid` in the user's other clients, and whoever sets it is the same, trusted user.
-  `ROBOSLED_STATE_DIR` (an absolute path) overrides it for tests and moves the configuration with
-  it. Never point `ROBOSLED_STATE_DIR` below a directory another user can write to:
-  robosled follows the ancestors of the state directory without checking them, so that user could
+  `EVENKEEL_STATE_DIR` (an absolute path) overrides it for tests and moves the configuration with
+  it. Never point `EVENKEEL_STATE_DIR` below a directory another user can write to:
+  evenkeel follows the ancestors of the state directory without checking them, so that user could
   replace one of them.
-- Every directory robosled creates is mode `0700`, every file `0600`, created with `O_NOFOLLOW`.
+- Every directory evenkeel creates is mode `0700`, every file `0600`, created with `O_NOFOLLOW`.
   `pool/`, the pool's repositories, workspaces and temporary files, is the exception: it is outside
   the layout, its entries take the umask's modes and git's, and only the state directory's own
   mode keeps them from other users.
 - The state directory itself has no permission bit for group or others: one that has any is a
-  state error, and `robosled doctor` names the `chmod go=` that closes it. This keeps another user
+  state error, and `evenkeel doctor` names the `chmod go=` that closes it. This keeps another user
   from reading the run log and the local record and from holding its locks. Only the mode bits are
   checked. On macOS they do not show access control lists: an entry that lets another user in,
   inherited from the parent directory for example, is not noticed there.
 - Every existing path of the layout must be of the expected type, owned by the real user id, not a
-  symlink, and not group- or world-writable; anything else is a state error. robosled then fails
+  symlink, and not group- or world-writable; anything else is a state error. evenkeel then fails
   open (runs the command unbudgeted and says so) or, with `--strict`, refuses. `telemetry/` is the
   exception: a recorder that finds it wrong loses the line and no run's outcome changes, while
-  `robosled doctor --reset` checks it as it does `log/`, whatever the switch says. An entry inside
+  `evenkeel doctor --reset` checks it as it does `log/`, whatever the switch says. An entry inside
   `queue/`, `holds/` or `cancel/` that fails these checks is ignored and counted, never trusted or
   removed.
 - A process whose effective user id differs from its real one (setuid) is unsupported.
@@ -117,23 +117,23 @@ The full rules are in
   without `--label` the automatic label copies the command's shape, as README's "Labels are
   automatic" defines it: a program's name and up to two word-like arguments after it, never a
   launcher's option or assignment (`deploy hunter2@proj` for
-  `robosled run --restart=no -- deploy hunter2`). Pass `--label` for a command whose leading
+  `evenkeel run --restart=no -- deploy hunter2`). Pass `--label` for a command whose leading
   words may carry a secret.
 - Deleting or resetting the directory while anything is live creates a second budget;
-  `robosled doctor --reset` refuses unless nothing is live.
+  `evenkeel doctor --reset` refuses unless nothing is live.
 
 ### Out of scope
 
 Denial of service by a same-user process (a hold that is never released, stopping inside the
 section), anything that requires write access to the user's state directory or configuration,
-and a command that uses more than its need. Reports about them are welcome as ordinary issues when robosled could detect or report
+and a command that uses more than its need. Reports about them are welcome as ordinary issues when evenkeel could detect or report
 the situation better.
 
-robosled opens no network connection itself, and sends nothing anywhere unless a pool is
+evenkeel opens no network connection itself, and sends nothing anywhere unless a pool is
 configured and a run opts in: then it runs `ssh` to the machines `[pool]` names (above). Its
 optional local record (`[telemetry]`, off by default) stays in the state directory and holds labels, the names of the
-user's largest processes, whether or not robosled runs them; it reads no Docker socket. robosled
-connects only to unix sockets on this machine. `robosled status --docker` reads the Docker socket
+user's largest processes, whether or not evenkeel runs them; it reads no Docker socket. evenkeel
+connects only to unix sockets on this machine. `evenkeel status --docker` reads the Docker socket
 when the user runs it with that flag: it shows the name, image, Compose project and `io.github.shuntman`
 label of every running container to
 whoever runs it as that user, as any process of the user could read them from the socket itself.

@@ -1,8 +1,8 @@
 {
-  "name": "robosled",
+  "name": "evenkeel",
   "version": "1.2.0",
-  "description": "Routes heavy test and build commands (go test ./..., cargo test, pytest -n, npm test, ...) through robosled run --restart=yes, so parallel agent sessions start them when the machine has the memory for it instead of piling onto a machine that is short of it.",
-  "author": {"name": "robosled", "url": "https://github.com/robosled"},
+  "description": "Routes heavy test and build commands (go test ./..., cargo test, pytest -n, npm test, ...) through evenkeel run --restart=yes, so parallel agent sessions start them when the machine has the memory for it instead of piling onto a machine that is short of it.",
+  "author": {"name": "evenkeel", "url": "https://github.com/robosled"},
   "homepage": "https://github.com/robosled/robosled/tree/main/integrations/claude-code",
   "repository": "https://github.com/robosled/robosled",
   "license": "MIT",

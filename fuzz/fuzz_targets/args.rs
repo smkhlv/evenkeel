@@ -2,16 +2,16 @@
 #![no_main]
 #![allow(dead_code)]
 
-#[path = "../../crates/robosled/src/cli.rs"]
+#[path = "../../crates/evenkeel/src/cli.rs"]
 mod cli;
-#[path = "../../crates/robosled/src/text.rs"]
+#[path = "../../crates/evenkeel/src/text.rs"]
 mod text;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 
 use libfuzzer_sys::fuzz_target;
-use robosled_core::spec::{Mib, need_text, parse_size};
+use evenkeel_core::spec::{Mib, need_text, parse_size};
 
 fuzz_target!(|data: &[u8]| {
     // A size has at most six digits (PROTOCOL.md section 5.2), so an amount above 999,999 MiB that is

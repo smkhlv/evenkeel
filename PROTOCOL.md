@@ -1,6 +1,6 @@
-# Robosled protocol, format 8
+# Evenkeel protocol, format 8
 
-This document is the normative definition of the robosled on-disk protocol, format 8: the state
+This document is the normative definition of the evenkeel on-disk protocol, format 8: the state
 directory, its files and their bodies, the admission critical section, the watchdog that keeps
 memory pressure from stalling the work the clients started, and the descriptor and environment
 contract between a run and the command it starts. Memory is the only resource. A client written
@@ -26,7 +26,7 @@ OPTIONAL are to be interpreted as described in RFC 2119. Passages marked **Imple
 are informative: they say what a particular implementation or test does, and impose no
 requirement on a client.
 
-- **Client:** any process that reads or changes the state directory: the `robosled` CLI or an
+- **Client:** any process that reads or changes the state directory: the `evenkeel` CLI or an
   independent implementation.
 - **`$S`:** the state directory (section 4.1).
 - **Wall clock:** `CLOCK_REALTIME`. Every `*_ns` value of a body is nanoseconds since the Unix epoch
@@ -68,7 +68,7 @@ Every shared file, field, environment variable and transition of format 8, and w
 | `telemetry/` (optional, not part of the format) | directory of the local record | [4.4](#44-layout), [23.6](#236-observe-mode-and-the-sample-log) |
 | `config.toml` (under the override only) | file | [5.3](#53-configuration-file) |
 | `needs.toml` (under the override only) | file | [5.4](#54-needs-file) |
-| `/run/robosled/host-memory` (optional, outside the format) | file | [5.1](#51-the-machines-memory) |
+| `/run/evenkeel/host-memory` (optional, outside the format) | file | [5.1](#51-the-machines-memory) |
 | ticket body | body | [7.3](#73-ticket) |
 | hold body | body | [7.4](#74-hold) |
 | cancel body | body | [7.5](#75-cancel-request) |
@@ -77,10 +77,10 @@ Every shared file, field, environment variable and transition of format 8, and w
 | run-log memory keys | field | [20](#20-run-log) |
 | `typical_s` | field of the hold body | [7.4](#74-hold), [10.3](#103-waiting-and-election) |
 | `forced` | field of the hold body | [7.4](#74-hold), [13.4](#134-start-now) |
-| `ROBOSLED_HOLD` | environment | [17](#17-descriptor-and-environment-contract), [18](#18-nested-runs-pass-through) |
-| `ROBOSLED_UNBUDGETED` | environment | [14](#14-errors-fail-open-and-degraded-mode), [18](#18-nested-runs-pass-through) |
-| `ROBOSLED_TELEMETRY` | environment | [17](#17-descriptor-and-environment-contract), [18](#18-nested-runs-pass-through) |
-| `ROBOSLED_STATE_DIR` | environment | [4.1](#41-location) |
+| `EVENKEEL_HOLD` | environment | [17](#17-descriptor-and-environment-contract), [18](#18-nested-runs-pass-through) |
+| `EVENKEEL_UNBUDGETED` | environment | [14](#14-errors-fail-open-and-degraded-mode), [18](#18-nested-runs-pass-through) |
+| `EVENKEEL_TELEMETRY` | environment | [17](#17-descriptor-and-environment-contract), [18](#18-nested-runs-pass-through) |
+| `EVENKEEL_STATE_DIR` | environment | [4.1](#41-location) |
 | enqueue | transition | [10.1](#101-enqueue), example [21.1](#211-enqueue) |
 | refresh | transition | [10.2](#102-refresh-and-stalled), example [21.2](#212-refresh) |
 | admission | transition | [12](#12-admission), example [21.3](#213-admission) |
@@ -159,9 +159,9 @@ Every conforming client MUST preserve these invariants:
 
 ### 4.1 Location
 
-- macOS: `<home>/Library/Application Support/robosled/` (the path contains a space; clients MUST
+- macOS: `<home>/Library/Application Support/evenkeel/` (the path contains a space; clients MUST
   handle it everywhere they use the path).
-- Linux and every other Unix: `<home>/.local/state/robosled/`.
+- Linux and every other Unix: `<home>/.local/state/evenkeel/`.
 - `<home>` MUST come from the password database (`getpwuid(getuid())`), not `$HOME` or any
   `XDG_*` variable, so a shell, a cron job, a user service and an ssh session of the same user
   resolve the same directory.
@@ -172,7 +172,7 @@ Every conforming client MUST preserve these invariants:
   > resolves through NSS as `getpwuid` does. That matters most to a static build for Linux (the
   > release archives, linked with musl), which reads `/etc/passwd` alone; a build against glibc
   > has asked NSS already, and getent asks it a second time.
-- The only override is the environment variable `ROBOSLED_STATE_DIR`. When it is set and
+- The only override is the environment variable `EVENKEEL_STATE_DIR`. When it is set and
   non-empty, its value is the state directory; it MUST be an absolute path, and a relative value is
   a state error (section 14). The override is for tests: it creates a separate budget, and it also
   moves the configuration (section 5.3).
@@ -308,7 +308,7 @@ Two readings of the machine decide admission, both in MiB:
   ancestors. A headroom that cannot be read is **unknown**.
 
 On Linux in a virtual machine a client MAY count what the host uses, when a program on the host leaves
-it in `/run/robosled/host-memory`: the lines `HostTotal: <n> kB`, the host's memory, and `HostUsed: <n>
+it in `/run/evenkeel/host-memory`: the lines `HostTotal: <n> kB`, the host's memory, and `HostUsed: <n>
 kB`, what the host uses outside this virtual machine. Then `memory` is `HostTotal`, and `MemAvailable`
 above is at most `HostTotal − HostUsed − (MemTotal − MemAvailable)`, never below 0. A client MUST ignore
 the file when it is more than 180 s old by its mtime or from the future, when a line is missing or
@@ -342,8 +342,8 @@ reserved as it is written.
 
 ### 5.3 Configuration file
 
-The configuration is `<home>/.config/robosled/config.toml` (`<home>` as in section 4.1). Under the
-`ROBOSLED_STATE_DIR` override it is `$S/config.toml` instead, so state and configuration switch
+The configuration is `<home>/.config/evenkeel/config.toml` (`<home>` as in section 4.1). Under the
+`EVENKEEL_STATE_DIR` override it is `$S/config.toml` instead, so state and configuration switch
 together: a client MUST NOT pair an overridden state directory with the user's real configuration.
 Under the override, `config.toml` is a permitted top-level entry of `$S`, checked as in section 4.2
 (regular file, owned by the user, not a symlink, not group- or world-writable). The real
@@ -380,7 +380,7 @@ at every admission attempt.
 
 ### 5.4 Needs file
 
-The needs file is `needs.toml` in the configuration's directory: `<home>/.config/robosled/needs.toml`,
+The needs file is `needs.toml` in the configuration's directory: `<home>/.config/evenkeel/needs.toml`,
 or `$S/needs.toml` under the override. It says what a labelled request needs, and which labels a
 stop round must spare. No client is required to read it, and none of the protocol's decisions
 depends on it; a client that reads it MUST NOT refuse a run because the file or an entry cannot be
@@ -527,7 +527,7 @@ its reservation, and passes that descriptor to its command as fd 3 (section 17).
 | `d_user_ns`, `d_sys_ns`, `d_page_wait_ns` | integer | `≥ 0`; the time its process tree spent in user mode, in system mode and waiting for pages, in the run's latest tick period; `d_page_wait_ns` is `0` where the kernel reports no page wait (section 23.1) |
 | `normal_share` | number | `0..1`; the label's normal share `S0` (section 23.3) as the run read it from the run log when it started; `0` when `learned` is false |
 | `sampled_ns` | integer | `≥ 0`; when the run last measured, `0` before it has |
-| `victim` | boolean | `true` when a stop round may list the hold: its run declared its command safe to stop and run again, its label has no `no_restart` (section 5.4), its command does not share robosled's process group, it is not container work (section 23.5), and it is not marked do-not-stop (section 7.18) |
+| `victim` | boolean | `true` when a stop round may list the hold: its run declared its command safe to stop and run again, its label has no `no_restart` (section 5.4), its command does not share evenkeel's process group, it is not container work (section 23.5), and it is not marked do-not-stop (section 7.18) |
 | `learned` | boolean | `true` when the run log gave the label a normal share when the run started; otherwise the hold is learning (section 23.3) |
 | `child_exited` | boolean | `true` once the run's command has exited |
 | `cpu_ns` | integer | optional; `≥ 0`; the user and system time its process tree spent in this attempt so far: the sum of its ticks' `d_user_ns` and `d_sys_ns` (section 23.1) |
@@ -572,7 +572,7 @@ live hold as section 7.2 says.
 
 ### 7.6 FORMAT
 
-`$S/FORMAT` holds the line `robosled-protocol <n>` where `<n>` is 1 to 9 ASCII decimal digits, read
+`$S/FORMAT` holds the line `evenkeel-protocol <n>` where `<n>` is 1 to 9 ASCII decimal digits, read
 as a decimal number; leading zeros are allowed (`08` is format 8) and writers write none. Writers
 write the line followed by one LF. Readers MUST accept the line with or without the final LF. Any
 other content (a sign, more than 9 digits, a CR or other whitespace, a second line) is a malformed
@@ -738,8 +738,8 @@ The override is a convenience against no one: any process of the user can write 
 configuration, and it refuses nothing; it changes only what the configuration already lets the same
 user change. A setting by hand has no end, and `status` saying so is the reminder.
 
-> **Implementation note.** `robosled watch observe|enforce` writes `watch_mode` and
-> `robosled watch config` removes it; `robosled memory <N>%` writes `reserve_pct`, and `robosled
+> **Implementation note.** `evenkeel watch observe|enforce` writes `watch_mode` and
+> `evenkeel watch config` removes it; `evenkeel memory <N>%` writes `reserve_pct`, and `evenkeel
 > memory` prints it. `status` shows the mode's source in its watch line and, at a reserve above 0, a
 > `memory:` line; `status --json` carries `watch.mode`, `watch.mode_source`, `watch.mode_until_ns`
 > (always 0) and `mem.reserve_pct`.
@@ -781,7 +781,7 @@ hostile party, only against the user's own jobs that would start beside a quiet 
 watchdog's rounds. A quiet mark fails open: a missing mark holds nothing back, and a crash releases
 the hold's lock.
 
-> **Implementation note.** The CLI's `robosled quiet <id>` and `robosled no-stop <id>` mark a live
+> **Implementation note.** The CLI's `evenkeel quiet <id>` and `evenkeel no-stop <id>` mark a live
 > ticket or hold by the id `status` shows; `quiet` refuses a hold whose command has ended
 > (`child_exited`) and one outside the budget (`need_mib` 0). `--off`
 > removes the mark and, for a ticket admitted meanwhile, the mark of every live hold of its run (the same `pid`, and the ticket's order key as its
@@ -818,7 +818,7 @@ probe, the rewrite of a hold's own body and a run-log append happen outside it.
   itself, once it holds no momentary lock, and forwards `SIGCONT` to that group when it is
   continued.
 - On every entry, a client reads `FORMAT` before changing anything and acts on it as section 15
-  says; when `FORMAT` is missing it writes `robosled-protocol 8` (section 11).
+  says; when `FORMAT` is missing it writes `evenkeel-protocol 8` (section 11).
 - A crash inside the section releases the lock; every step is ordered so that a crash leaves either
   the old state or the new state plus dead files that reconciliation removes.
 - Leaving the section is closing the `admit.lock` descriptor.
@@ -1066,10 +1066,10 @@ Inside the section the head, a waiter that may pass it (section 10.3) or a conta
 3. lists the live holds and computes the room;
 4. applies the **idle rule**: when no hold is live, the head starts whatever its request once the
    headroom is at least `kept`, and leaves the section and waits until then; idle
-   means "no robosled job running", never machine load. When a hold is live and the headroom is
+   means "no evenkeel job running", never machine load. When a hold is live and the headroom is
    known, the head leaves the section and waits unless its request fits. When the headroom is
    unknown nothing gates the head. A head whose request does not fit MAY delay its idle start
-   while memory outside robosled grows, for a bound it keeps, after which it starts as above: the
+   while memory outside evenkeel grows, for a bound it keeps, after which it starts as above: the
    idle start stays reachable for a request the room never fits;
 5. repeats the election (section 10.3) over a fresh listing of `queue/`, the
    **re-election**: every well-formed ticket ahead of it in order is probed, and if any is neither
@@ -1224,9 +1224,9 @@ A holder MAY also lower `need_mib` without a request, to follow what its run use
 writes `asked_mib` in every rewrite and no `trimmed`. A reader of a hold, admission and the watchdog
 included, takes what it reserves by section 12.1's rule, which every client must apply.
 
-> **Implementation note.** `robosled trim <hold-id>` writes the request (its exit statuses are section
+> **Implementation note.** `evenkeel trim <hold-id>` writes the request (its exit statuses are section
 > 19's; a live hold whose body does not parse is not refused), then waits outside the section
-> (section 22) for the hold to show `trimmed` and says what the hold reserves. `robosled trim
+> (section 22) for the hold to show `trimmed` and says what the hold reserves. `evenkeel trim
 > <hold-id> --to SIZE` (SIZE as `--mem` reads it) writes `{"to_mib": N}` instead: inside the
 > section, after the refusals of a plain trim and the exit 0 of a hold that reserves nothing, it
 > takes `A` as the body's `asked_mib`, else its `need_mib`, and refuses a SIZE above `A` with 64,
@@ -1279,7 +1279,7 @@ A waiter whose own deadline passes, whose wait is abandoned by its caller, or th
 ticket is dead at once, and withdrawal never depends on entering the section. The waiter MAY then
 remove its ticket and its marks in a section, bumping `gen` (section 7.8); otherwise reconciliation
 removes them. A run that leaves the queue to run outside the budget withdraws so, and its marks go:
-no window opens for a job robosled did not admit.
+no window opens for a job evenkeel did not admit.
 
 ### 13.3 Move
 
@@ -1299,7 +1299,7 @@ as usual. The owner removes its override with its ticket (sections 12.1 step 7 a
 reconciliation removes one whose ticket is gone (section 10.4). Any process of the user may move any
 ticket, as it may cancel one: a move is a convenience, not a control.
 
-> **Implementation note.** The CLI's `robosled move` takes a ticket id or `--label`, and exactly
+> **Implementation note.** The CLI's `evenkeel move` takes a ticket id or `--label`, and exactly
 > one of `--first`, `--last`, `--before <id>` and `--after <id>`.
 
 ### 13.4 Start now
@@ -1322,7 +1322,7 @@ ordinary restart ticket (section 24): the force does not survive the stop. A run
 the request never acts on it, and the request stays until its ticket goes. Any process of the user
 may start any ticket, as it may cancel one: a start is the user's choice, not a control.
 
-> **Implementation note.** The CLI's `robosled start` takes a ticket id and waits up
+> **Implementation note.** The CLI's `evenkeel start` takes a ticket id and waits up
 > to 8 s for the run to start. `status --json` lists
 > pending requests in `start_requests`, each `unanswered` once older than 10 s while its ticket still
 > waits, and marks a forced hold `forced`; the `admitted` telemetry line's `pass` is `forced`.
@@ -1345,11 +1345,11 @@ An unknown format (section 15.2) is deliberately **not** a state error.
   `status` shows the run, and bumps `gen` in that section (section 7.8);
 - records the reason in the run log and in `degraded` when those are writable, and says on stderr
   when they are not;
-- exports `ROBOSLED_UNBUDGETED=<reason>` to the command, so nested runs pass through (section 18);
+- exports `EVENKEEL_UNBUDGETED=<reason>` to the command, so nested runs pass through (section 18);
 - MUST NOT write anything (hold, run log, `degraded`) into a directory whose `FORMAT` it has not
   read and understood during the run; a malformed `FORMAT` is not understood.
 
-The reason, in `ROBOSLED_UNBUDGETED` and in `degraded`'s `reason`, is informational text that no
+The reason, in `EVENKEEL_UNBUDGETED` and in `degraded`'s `reason`, is informational text that no
 client interprets: section 18 acts on the variable being set, never on its value. Any non-empty
 text conforms.
 
@@ -1358,23 +1358,23 @@ its reservation. It is reported and nothing is written; the rules above do not a
 
 A run whose wait timed out and that runs anyway (the CLI's `--on-timeout run`) withdraws its ticket
 (section 13.2) and runs outside the budget. It is not a state error: it publishes the same
-unbudgeted hold, exports `ROBOSLED_UNBUDGETED=<reason>` and records the reason in its run-log
+unbudgeted hold, exports `EVENKEEL_UNBUDGETED=<reason>` and records the reason in its run-log
 line's `fail_open`, but it writes no `degraded` record. The same `FORMAT` rule applies.
 
 > **Implementation note.** The CLI's reason for such a run is `timeout`.
 
-`status` reports degraded mode and exits 3 until `robosled doctor --clear` removes the record. It
+`status` reports degraded mode and exits 3 until `evenkeel doctor --clear` removes the record. It
 also exits 3 while a state error makes runs fail open (section 19).
 
 ## 15. Formats and an unimplemented format
 
 ### 15.1 What every format keeps
 
-`FORMAT` holds `robosled-protocol <n>`; `n` versions the metadata (names, bodies, and every part of
+`FORMAT` holds `evenkeel-protocol <n>`; `n` versions the metadata (names, bodies, and every part of
 the layout other than `admit.lock`). Every format keeps `admit.lock`, an exclusive `flock` held
 only briefly by whoever changes admission state.
 
-A client that finds no `FORMAT` writes `robosled-protocol 8` inside the section. Writing a newer
+A client that finds no `FORMAT` writes `evenkeel-protocol 8` inside the section. Writing a newer
 `FORMAT` is the business of the release that introduces it.
 
 ### 15.2 A format this client does not implement
@@ -1384,7 +1384,7 @@ any other number, lower or higher, is another format. A client that finds anothe
 the state directory as it found it and takes no part in the budget: it publishes nothing and
 writes nothing (no ticket, hold, log, degraded record, `gen` bump, `watch.json`, `trim.json`, `settings` or
 `admit.lock` body), and its run fails open (section 14) with one notice that names the format and
-`robosled doctor --reset`; under `--strict` it refuses with that notice. The decision is made at
+`evenkeel doctor --reset`; under `--strict` it refuses with that notice. The decision is made at
 every section entry from the `FORMAT` read there (section 8).
 
 A waiting client reads `FORMAT` at every section entry; one that finds the format changed under
@@ -1394,7 +1394,7 @@ remove the file: that would be a write into a format it does not implement.
 Every other operation that would write follows the same rule, except a reset (section 4.4): under
 another format a client publishes no cancel or start request, trim request or unbudgeted hold, records and clears no
 `degraded`, and does not remove its own hold after a run. A fail-open run still
-runs its command but writes nothing. `robosled doctor --reset` recreates the directory as format 8
+runs its command but writes nothing. `evenkeel doctor --reset` recreates the directory as format 8
 when nothing of either format is live, keeping the run log (section 4.4).
 
 > **Implementation note.** The CLI refuses cancellation, a start, a mark, a trim and `doctor --clear` under
@@ -1413,29 +1413,29 @@ places them above. It sets this environment:
 
 | Variable | Value |
 |---|---|
-| `ROBOSLED_HOLD` | the hold's name, when the run passes a hold descriptor, which is always fd 3 |
-| `ROBOSLED_UNBUDGETED` | the reason, for a fail-open or unbudgeted pass-through run |
-| `ROBOSLED_TELEMETRY` | `1`, for a run that is recording (section 5.3); absent otherwise, an inherited value included |
+| `EVENKEEL_HOLD` | the hold's name, when the run passes a hold descriptor, which is always fd 3 |
+| `EVENKEEL_UNBUDGETED` | the reason, for a fail-open or unbudgeted pass-through run |
+| `EVENKEEL_TELEMETRY` | `1`, for a run that is recording (section 5.3); absent otherwise, an inherited value included |
 
 Every descriptor the run itself opens under `$S` outside this contract stays close-on-exec (section
 4.2). A run that starts its command again after a stop (section 24) builds the contract from the
-hold of the new attempt: `ROBOSLED_HOLD` names that hold.
+hold of the new attempt: `EVENKEEL_HOLD` names that hold.
 
 A run that is not a pass-through (section 18 rules 1 and 2) builds this contract from its own hold
-only. An ordinary request or a fail-open run removes every inherited `ROBOSLED_HOLD`,
-`ROBOSLED_UNBUDGETED` and `ROBOSLED_TELEMETRY`, and every variable whose name begins
-`ROBOSLED_GRANTED_` (a format-7 client's), from the command's environment before setting its own, and closes (does not pass on) exactly the inherited descriptor 3 when
-`ROBOSLED_HOLD` is set, so that a grandchild does not keep a hold that is not its parent's alive.
+only. An ordinary request or a fail-open run removes every inherited `EVENKEEL_HOLD`,
+`EVENKEEL_UNBUDGETED` and `EVENKEEL_TELEMETRY`, and every variable whose name begins
+`EVENKEEL_GRANTED_` (a format-7 client's), from the command's environment before setting its own, and closes (does not pass on) exactly the inherited descriptor 3 when
+`EVENKEEL_HOLD` is set, so that a grandchild does not keep a hold that is not its parent's alive.
 A descriptor 3 that is not a regular file cannot be a hold's (its number was reused after a
 launcher closed the original), and a client SHOULD leave it open. Every other inherited descriptor (a jobserver pipe, `LISTEN_FDS` sockets, the
-user's redirections) is passed through untouched, and `ROBOSLED_STATE_DIR` is not hold context and
+user's redirections) is passed through untouched, and `EVENKEEL_STATE_DIR` is not hold context and
 is passed on.
 
 > **Implementation note.** The CLI closes the named descriptor only when it is a regular file at
 > fd 3 or above.
 
 On Linux a run SHOULD raise its own `oom_score_adj` to 500, never lowering a higher one, before it
-starts the command, which inherits it, so that the kernel's out-of-memory kill takes a robosled
+starts the command, which inherits it, so that the kernel's out-of-memory kill takes a evenkeel
 job rather than the desktop (systemd-oomd does not read the score: it picks a cgroup by its memory
 pressure or swap use). A run whose label has `no_restart` or whose command is a container command
 (section 5.4), or that its caller declared not to be run again (the CLI's `--restart=no`), leaves
@@ -1446,9 +1446,9 @@ its score alone: the kernel would kill a container's client and leave the contai
 A run decides its context from the environment it inherited ("set" as defined in section 1: an
 empty variable is absent), in this order:
 
-1. `ROBOSLED_UNBUDGETED` is set: it runs unbudgeted with its
+1. `EVENKEEL_UNBUDGETED` is set: it runs unbudgeted with its
    need, prints a notice, passes the variable on, and writes no degraded record of its own.
-2. `ROBOSLED_HOLD` names a hold whose pid is an ancestor of
+2. `EVENKEEL_HOLD` names a hold whose pid is an ancestor of
    the run and whose fresh probe in `$S/holds/` fails (some process holds it): it is a
    **pass-through**, inside its parent's reservation. It does not queue, enter the section or lock
    anything. It passes its parent's descriptor on unchanged and sets nothing. A hold that is malformed, dead, gone or
@@ -1464,7 +1464,7 @@ hold of its own, so it neither ticks nor is listed by a stop round; the memory i
 its parent's footprint.
 
 The one exception is telemetry: a run recording it (section 5.3) gives its command
-`ROBOSLED_TELEMETRY=1`, and a pass-through that inherited it, reads `$S` without error and finds a
+`EVENKEEL_TELEMETRY=1`, and a pass-through that inherited it, reads `$S` without error and finds a
 FORMAT it understands appends its own lines to `$S/telemetry/events.jsonl`, outside any section.
 
 A pass-through keeps its command in the process group it inherited, so that a stop round's kill
@@ -1597,8 +1597,8 @@ inside the section: re-checks the size, then renames it to `runs.1.jsonl` (repla
 generation). One generation is kept.
 
 > **Implementation note.** To fit a line into 4 KiB the CLI shortens `fail_open`. It samples
-> memory on macOS and Linux and writes the rusage's peak elsewhere when it knows it. `robosled
-> stats` and `robosled report` read both generations of the log and skip lines that do not
+> memory on macOS and Linux and writes the rusage's peak elsewhere when it knows it. `evenkeel
+> stats` and `evenkeel report` read both generations of the log and skip lines that do not
 > parse. A label's need is the 90th percentile of its last 20 counted runs' figures, rounded up to a
 > whole MiB and at least 1 MiB. A run's figure is its `mem_sustained_kib`, never above its
 > `mem_peak_kib` nor more than 1 GiB under it; its `mem_peak_kib` when the line has no
@@ -1611,7 +1611,7 @@ generation). One generation is kept.
 
 All examples use one Linux machine: `MemTotal` is 16 GiB (`memory = 16384`), there is
 no `settings` file, so admission keeps nothing free beyond the needs, the watchdog's constants are those of section 22, and `$S`
-is `/home/ana/.local/state/robosled`. `FORMAT` is `robosled-protocol 8`
+is `/home/ana/.local/state/evenkeel`. `FORMAT` is `evenkeel-protocol 8`
 unless stated. Listings show the entries under `$S` that matter; `[L]` marks a file whose lock is
 held by a live process. `T0` is 2026-10-11T12:00:00Z, `1791720000000000000` ns. Each example is
 independent of the others; except in section 21.6, `reconciled_ns` in `gen` is less than 30 s old
@@ -1619,7 +1619,7 @@ when the example starts, so reconciliation is not due. The writers in these exam
 and hold names and their temporaries from one counter and the temporaries of `gen`, `FORMAT`,
 `degraded` and `watch.json` from another; any numbering conforms (section 7.1).
 
-The examples use the `robosled` CLI, which is not part of the protocol: `robosled run [--mem SIZE]
+The examples use the `evenkeel` CLI, which is not part of the protocol: `evenkeel run [--mem SIZE]
 [--label L] [--timeout D] [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...`. Without `--mem` the need is the label's entry in
 the needs file (section 5.4), else what the label's last counted runs needed (section 20), else
 1 MiB for a container command (section 5.4), else the cold start (section 5.1). `--timeout` defaults to 0, no limit, and is one deadline from the run's start for
@@ -1627,15 +1627,15 @@ every wait of every attempt, restarts included; it never stops a running command
 defaults to `fail`, so a `--timeout` that expires refuses; with `run` an ordinary request runs
 outside the budget, while a restart (section 24) refuses whatever `--on-timeout` says. Strict mode
 is `--strict`. The other
-commands are `robosled status [--json] [--docker]`, `robosled cancel <ticket-id>`,
-`robosled cancel --label LABEL`, `robosled start <ticket-id>`, `robosled trim <hold-id> [--to SIZE]`,
-`robosled doctor [--clear] [--reset]`,
-`robosled stats [--label LABEL] [--json]`, `robosled stats --fit`, `robosled report [--days N] [--json]` and
-`robosled version`.
+commands are `evenkeel status [--json] [--docker]`, `evenkeel cancel <ticket-id>`,
+`evenkeel cancel --label LABEL`, `evenkeel start <ticket-id>`, `evenkeel trim <hold-id> [--to SIZE]`,
+`evenkeel doctor [--clear] [--reset]`,
+`evenkeel stats [--label LABEL] [--json]`, `evenkeel stats --fit`, `evenkeel report [--days N] [--json]` and
+`evenkeel version`.
 
 ### 21.1 Enqueue
 
-Pid 4711 runs `robosled run --restart=yes --mem 3G --label gate:unit -- pytest` at `T0`. The
+Pid 4711 runs `evenkeel run --restart=yes --mem 3G --label gate:unit -- pytest` at `T0`. The
 ticket of pid 5120 (label `ci:o-r`, enqueued at 11:59:05) is already waiting.
 
 Before:
@@ -1685,7 +1685,7 @@ Pid 4711, resuming after a gap above 10 s, refreshes and then bumps `gen` in the
 
 ### 21.3 Admission
 
-Pid 7300 runs `robosled run --restart=yes --mem 3G --label gate:big -- ./build`, enqueued at
+Pid 7300 runs `evenkeel run --restart=yes --mem 3G --label gate:big -- ./build`, enqueued at
 12:09:00, and is head at 12:10:00. Pid 6500 holds 4 GiB for `pool:a`; its tree uses 1 536 MiB of them. The kernel's
 headroom reads 7 168 MiB.
 
@@ -1721,13 +1721,13 @@ holds/01791720600000000000-0000007300-000004-gate_big [L]
 ```
 
 The CLI starts the command with fd 3 = the hold and
-`ROBOSLED_HOLD=01791720600000000000-0000007300-000004-gate_big`. Had no hold
+`EVENKEEL_HOLD=01791720600000000000-0000007300-000004-gate_big`. Had no hold
 been live, the idle rule would have started the request whatever the headroom said; had the room
 been 3 000 MiB, the head would have left the section and tried again at its next election.
 
 ### 21.4 Cancellation
 
-Pid 8000 runs `robosled cancel 01791719945000000000-0000005120-000007` at 12:01:00.
+Pid 8000 runs `evenkeel cancel 01791719945000000000-0000005120-000007` at 12:01:00.
 
 Before:
 
@@ -1811,12 +1811,12 @@ queue/01791721200000000000-0000009200-000001-gate          [L]
 ### 21.7 Pass-through
 
 Under the run of section 21.3 (fd 3 = hold,
-`ROBOSLED_HOLD=01791720600000000000-0000007300-000004-gate_big`), the command starts
-`robosled run --mem 4G -- make test`.
+`EVENKEEL_HOLD=01791720600000000000-0000007300-000004-gate_big`), the command starts
+`evenkeel run --mem 4G -- make test`.
 
-The nested run finds `ROBOSLED_HOLD` set, pid 7300 among its ancestors, and a fresh probe of
+The nested run finds `EVENKEEL_HOLD` set, pid 7300 among its ancestors, and a fresh probe of
 `holds/01791720600000000000-0000007300-000004-gate_big` that fails: some process holds it. It
-starts `make test` with the same descriptor and passes `ROBOSLED_HOLD` on unchanged, setting
+starts `make test` with the same descriptor and passes `EVENKEEL_HOLD` on unchanged, setting
 nothing.
 
 A pass-through does not enter the section, lock anything or append a run-log line: `$S` is
@@ -1873,7 +1873,7 @@ holds are live: `pool:a` (arrival 11:43:20, need 4 096 MiB, footprint 1 536 MiB)
    again when it is admitted, the level has been green for 10 s and the room is at least `2 300 +
    max(256, 230) = 2 556` MiB. The new hold has `"arrival_ns": 1791720780000000000` and, from its first tick,
    `"stops": 1`.
-   After a third stop the run prints `robosled: gave up after 3 memory stops (run <hold>)`, naming
+   After a third stop the run prints `evenkeel: gave up after 3 memory stops (run <hold>)`, naming
    the hold of its third attempt, and exits 75.
 
 ### 21.10 Trim
@@ -1892,7 +1892,7 @@ holds/01791719000000000000-0000006500-000002-pool_a   [L]
 watch.json                                            (sampled 0.8 s ago, level green)
 ```
 
-Pid 8100 runs `robosled trim 01791719000000000000-0000006500-000002`, the id `robosled status`
+Pid 8100 runs `evenkeel trim 01791719000000000000-0000006500-000002`, the id `evenkeel status`
 shows on the hold's line. Inside the section it finds the hold live, reserving 4 096 MiB, with
 `child_exited` false. It writes `$S/.tmp-0000008100-000001` and renames it over `trim.json`, which
 did not exist, without a `gen` bump (section 7.13):
@@ -1915,7 +1915,7 @@ hold is far older than a minute. The margin is `max(256, 4096 / 10) = 409` MiB, 
  "asked_mib": 4096, "trimmed": true}
 ```
 
-Pid 8100 reads `trimmed`, prints `robosled: pool:a reserves 1.1 GiB now (asked 4 GiB) and follows
+Pid 8100 reads `trimmed`, prints `evenkeel: pool:a reserves 1.1 GiB now (asked 4 GiB) and follows
 what it uses` and exits 0. At its next admission attempt (section 22) the head computes the room
 again, with no `gen` bump to wait for: `5120 − max(0, 1109 − 640) = 4651` MiB, and its 3 072
 MiB fit. The stored sample is fresh and green, so it publishes its hold, unlinks its ticket, bumps
@@ -1938,7 +1938,7 @@ rises with it, up to 4 096 MiB, and the room falls; a shortage that follows is a
 
 Pid 4000 holds 6 GiB for `gate:e2e`, and the room is 1 024 MiB. Pid 5120 waits at the head for
 3 072 MiB, and pid 6000 behind it for 2 048 MiB, with no typical run time, so it never attempts
-admission. At 12:02:00 pid 8000 runs `robosled start 01791720100000000000-0000006000-000001`.
+admission. At 12:02:00 pid 8000 runs `evenkeel start 01791720100000000000-0000006000-000001`.
 
 Before:
 
@@ -2001,7 +2001,7 @@ memory frees up. Had a red round come, it would list a run that arrived after 12
 
 ## 23. The watchdog
 
-The watchdog keeps memory pressure from stalling the work robosled started. It is not a process:
+The watchdog keeps memory pressure from stalling the work evenkeel started. It is not a process:
 every run that has a command running measures its own work, one shared detector turns the
 measurements into a level, and a run stops only its own command. All its state lives in hold bodies
 (section 7.4) and `watch.json` (section 7.11). It writes only under `$S`; it starts no subprocess.
@@ -2128,7 +2128,7 @@ below that applies.
   over the last 20 s.
   It is an edge: a calm machine with little room never reaches it. Without swap, swap used never
   grows: on a Linux host without swap the floor never fires and the kernel's own out-of-memory
-  killer acts instead (a robosled run carries `oom_score_adj` 500, section 17, so it goes first).
+  killer acts instead (a evenkeel run carries `oom_score_adj` 500, section 17, so it goes first).
 - **Green** otherwise.
 
 `calm_since_ns` is the host clock of the sample that made the level green, kept while it stays
@@ -2173,7 +2173,7 @@ has `victim` true. Rounds are one at a time.
    `{deadline_ns, left_s: t3, done: p, round_ns}` of the victim it kept, the deadline kept from
    the first. A record lasts as long as its hold is live, also while its run misses a tick, and
    goes when a sample finds the hold gone. The rule spares work that is almost done when memory
-   is red, by robosled's own measurements of the label; it never changes the order of the
+   is red, by evenkeel's own measurements of the label; it never changes the order of the
    victims, and the floor stays the safety net.
 
    > **Implementation note.** The CLI's `cpu_ns` sums the deltas of its tree listings, which
@@ -2190,14 +2190,14 @@ has `victim` true. Rounds are one at a time.
 
 The oldest live hold whose command has not ended, a hold whose run did not declare its command safe to run again (the
 CLI's `--restart=no`), a hold whose label has `no_restart`, container work, a hold marked
-do-not-stop and a run that shares robosled's process group are never victims, and a hold that is learning (it has no normal share) is a victim of
+do-not-stop and a run that shares evenkeel's process group are never victims, and a hold that is learning (it has no normal share) is a victim of
 a floor round only. A run outside the budget (section 14, `--on-timeout run`) ticks nothing, so it
 is no running hold: it is never a victim, and its hold, with `need_mib` 0, is never the oldest. A run that finds its command ended
 by a `SIGKILL` it did not send does not restart it (section 24.3). The kill reaches the command's
 process group only: a descendant that left it (`setsid`, a daemon) survives the stop and may still
 hold memory, ports or files when the command comes back, although its footprint counted as freed.
 
-> **Implementation note.** The CLI's `robosled stop <hold-id>` stops a run by hand. On the host
+> **Implementation note.** The CLI's `evenkeel stop <hold-id>` stops a run by hand. On the host
 > that runs the hold it reads the hold as `status` does, needs it live, with `victim` true and no
 > `child_exited`, and reads the process table just before the signal: the process at the hold's
 > `pid` (2 or above) must have started no later than its `start_ns` plus 1 s. It then sends `SIGTERM`
@@ -2225,7 +2225,7 @@ work stays ordinary.
 > of its own there, so a library client stays ordinary work.
 
 **A do-not-stop mark** (section 7.18) keeps a hold out of every round, red and floor alike, at the
-no-robosled baseline for that job: without robosled nothing is stopped. Its run writes `victim` false
+no-evenkeel baseline for that job: without evenkeel nothing is stopped. Its run writes `victim` false
 at every write while the mark stands, and reads the mark again before it acts on a round that lists
 its hold, as one marked after its last write is: a marked run does not stop its command, says so,
 in observe mode too without saying what it would stop, and takes the round as acted on. Once the
@@ -2236,7 +2236,7 @@ next round after the mark goes may still pass over the job and stop another. Wit
 marked, a round lists nothing.
 
 A run stopped by a floor round tells its agent that the whole machine ran out of memory (swap
-nearly full) and to free memory outside robosled before the command comes back, and restarts it by
+nearly full) and to free memory outside evenkeel before the command comes back, and restarts it by
 itself as for any stop (section 24.1); a give-up or a refusal that follows a floor stop says it too.
 A red stop does not say so. What a run does about a round that lists it follows that round as it
 was written, its kind (`detector.round_floor`) and its mode (`detector.observed`), not the level or
@@ -2258,7 +2258,7 @@ each to one older generation at 256 MiB, and a reader skips lines it cannot pars
 
 ### 24.1 A stopped run comes back
 
-The `robosled run` of a stopped command keeps running. It reaps the command, closes its hold
+The `evenkeel run` of a stopped command keeps running. It reaps the command, closes its hold
 (section 12.3), appends one run-log line for the stopped attempt with `stops` (section 20) and
 enqueues again (section 10.1) with its **first arrival**: the order key of the new ticket and the
 `arrival_ns` of its next hold are those of its first attempt, so it keeps its place. Its need is
@@ -2275,7 +2275,7 @@ refusal code, naming the stop.
 
 ### 24.2 Giving up
 
-After the third stop the run does not restart. It prints the marker line `robosled: gave up after 3
+After the third stop the run does not restart. It prints the marker line `evenkeel: gave up after 3
 memory stops (run <hold>)`, where `<hold>` is the name of the hold of the last attempt, as the first
 line of its give-up, and exits with the refusal code (section 19).
 
@@ -2284,4 +2284,4 @@ line of its give-up, and exits with the refusal code (section 19).
 A command that ends by `SIGKILL` which the run did not send, the kernel's out-of-memory killer or
 another user's kill, is not restarted (a command that exits with status 137 itself was not killed
 and is not reported): the run reports that the command was ended by SIGKILL from
-outside robosled and not restarted, and exits with the command's status.
+outside evenkeel and not restarted, and exits with the command's status.

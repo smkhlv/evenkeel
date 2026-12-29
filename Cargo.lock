@@ -89,28 +89,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "robosled"
+name = "evenkeel"
 version = "1.2.0"
 dependencies = [
  "lexopt",
- "robosled-core",
- "robosled-sys",
+ "evenkeel-core",
+ "evenkeel-sys",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "robosled-core"
+name = "evenkeel-core"
 version = "1.2.0"
 dependencies = [
- "robosled-sys",
+ "evenkeel-sys",
  "serde",
  "serde_json",
  "toml",
 ]
 
 [[package]]
-name = "robosled-sys"
+name = "evenkeel-sys"
 version = "1.2.0"
 dependencies = [
  "libc",

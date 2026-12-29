@@ -2,7 +2,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use robosled_core::{config, needs, spec::Label};
+use evenkeel_core::{config, needs, spec::Label};
 
 fuzz_target!(|data: &[u8]| {
     config::file::fuzz(data);

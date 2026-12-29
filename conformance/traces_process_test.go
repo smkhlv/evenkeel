@@ -1,4 +1,4 @@
-//go:build robosled_testhooks && unix
+//go:build evenkeel_testhooks && unix
 
 package conformance
 
@@ -92,7 +92,7 @@ func (p *ptyProc) waitOutput(want string) {
 // helper child and $M the marker directory.
 func (e Env) shell() *ptyProc {
 	e.t.Helper()
-	sh := e.startPTY([]string{"PS1=csprompt$ ", "ENV=", "HOME=" + e.t.TempDir(), "BIN=" + bins.robosled,
+	sh := e.startPTY([]string{"PS1=csprompt$ ", "ENV=", "HOME=" + e.t.TempDir(), "BIN=" + bins.evenkeel,
 		"CHILD=" + bins.child, "M=" + e.MarkDir}, "/bin/sh", "-i")
 	sh.waitOutput("csprompt$ ")
 	return sh
@@ -169,17 +169,17 @@ func settled(t *testing.T, e Env) {
 // ---------------------------------------------------------------- nesting
 
 // A run nested under a parent that failed open passes through unbudgeted: it runs with its min
-// at once, says so, passes ROBOSLED_UNBUDGETED on, and enters no section: no ticket, hold, gen
+// at once, says so, passes EVENKEEL_UNBUDGETED on, and enters no section: no ticket, hold, gen
 // bump or degraded record of its own, only its run-log line marked nested.
 //
-// Mutation: a nested run ignores an inherited ROBOSLED_UNBUDGETED (PROTOCOL.md section 18 rule
+// Mutation: a nested run ignores an inherited EVENKEEL_UNBUDGETED (PROTOCOL.md section 18 rule
 // 1 dropped): it reads the invalid configuration itself and fails open, recording degraded mode
 // a second time and publishing a second unbudgeted hold.
 func TestNestedUnderFailOpenParent(t *testing.T) {
 	e := State(t)
 	e.WriteConfig("[memory]\nreserve = \"lots\"\n") // invalid: a state error, so the parent fails open
 	p := e.Start("run", "--restart=yes", "--label", "parent", "--mem", "256M", "--", "sh", "-c",
-		`"$0" run --label inner --mem 384M -- "$1" hold "$2" inner`, bins.robosled, bins.child, e.MarkDir)
+		`"$0" run --label inner --mem 384M -- "$1" hold "$2" inner`, bins.evenkeel, bins.child, e.MarkDir)
 	r := e.WaitStarted("inner")
 	e.SectionLeft()
 	rep := e.Status()
@@ -189,7 +189,7 @@ func TestNestedUnderFailOpenParent(t *testing.T) {
 	if rep.Degraded == nil || rep.Degraded.Count != 1 {
 		t.Errorf("degraded %+v, want one fail-open recorded", rep.Degraded)
 	}
-	reason := r.Env["ROBOSLED_UNBUDGETED"]
+	reason := r.Env["EVENKEEL_UNBUDGETED"]
 	if reason == "" || reason == "format" {
 		t.Errorf("the nested command's environment %v: want the parent's reason", r.Env)
 	}
@@ -298,7 +298,7 @@ func TestFailedSpawnFreesEverything(t *testing.T) {
 		cmd  string
 		code int
 	}{
-		{"robosled-no-such-command", 127},
+		{"evenkeel-no-such-command", 127},
 		{filepath.Join(e.MarkDir, "missing"), 127},
 		{notExec, 126},
 	} {
@@ -315,8 +315,8 @@ func TestFailedSpawnFreesEverything(t *testing.T) {
 
 // ---------------------------------------------------------------- signals
 
-// The signal behavior of `robosled run` through the built binary, with the helper child as the
-// command: under a PTY in terminal mode, SIGTERM and SIGHUP to robosled's pid, Ctrl-C reaching the
+// The signal behavior of `evenkeel run` through the built binary, with the helper child as the
+// command: under a PTY in terminal mode, SIGTERM and SIGHUP to evenkeel's pid, Ctrl-C reaching the
 // command exactly once, Ctrl-C while waiting, Ctrl-Z and fg; in non-terminal mode, a foreground
 // pipeline interrupted with Ctrl-C or stopped with Ctrl-Z, and SIGINT, SIGQUIT, SIGTERM and SIGHUP
 // sent to the wrapper's pid. Every case leaves nothing behind.
@@ -326,17 +326,17 @@ func TestFailedSpawnFreesEverything(t *testing.T) {
 func TestSignalTraces(t *testing.T) {
 	cfg := roomConfig(256)
 	cmdArgs := func(e Env, name string) []string {
-		return []string{bins.robosled, "run", "--restart=yes", "--label", name, "--mem", "256M", "--", bins.child, "signals", e.MarkDir, name}
+		return []string{bins.evenkeel, "run", "--restart=yes", "--label", name, "--mem", "256M", "--", bins.child, "signals", e.MarkDir, name}
 	}
 
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
-		t.Run("terminal/"+unix.SignalName(sig)+" to robosled", func(t *testing.T) {
+		t.Run("terminal/"+unix.SignalName(sig)+" to evenkeel", func(t *testing.T) {
 			e := State(t)
 			e.WriteConfig(cfg)
 			p := e.startPTY(nil, cmdArgs(e, "cmd")...)
 			r := e.WaitStarted("cmd")
 			if pg, _ := unix.Getpgid(r.PID); pg != p.PID() {
-				t.Errorf("terminal mode: the command's group is %d, want robosled's %d", pg, p.PID())
+				t.Errorf("terminal mode: the command's group is %d, want evenkeel's %d", pg, p.PID())
 			}
 			p.signal(p.PID(), sig)
 			p.ExitCode(128 + int(sig))
@@ -381,9 +381,9 @@ func TestSignalTraces(t *testing.T) {
 		settled(t, e)
 	})
 
-	// Ctrl-Z stops the job, robosled and its command alike, and fg continues both: in terminal
-	// mode (robosled's stdin is the terminal) and in a pipeline, where the command has its own
-	// group that robosled stops and continues.
+	// Ctrl-Z stops the job, evenkeel and its command alike, and fg continues both: in terminal
+	// mode (evenkeel's stdin is the terminal) and in a pipeline, where the command has its own
+	// group that evenkeel stops and continues.
 	for _, c := range []struct{ name, line string }{
 		{"terminal/Ctrl-Z and fg", `"$BIN" run --label cmd --mem 256M -- "$CHILD" signals "$M" cmd`},
 		{"pipeline/Ctrl-Z and fg", `true | "$BIN" run --restart=yes --label cmd --mem 256M -- "$CHILD" signals "$M" cmd | cat`},
@@ -402,7 +402,7 @@ func TestSignalTraces(t *testing.T) {
 			e.Eventually(startWait, "the shell prompting again (the job stopped)", func() bool {
 				return strings.Count(sh.output(), "csprompt$ ") > prompts
 			})
-			e.Eventually(startWait, "robosled and its command stopped", func() bool {
+			e.Eventually(startWait, "evenkeel and its command stopped", func() bool {
 				return procState(r.PID) == "T" && procState(cs) == "T"
 			})
 			before := ticks(e, "cmd")
@@ -413,10 +413,10 @@ func TestSignalTraces(t *testing.T) {
 			sh.write("fg\n")
 			e.Eventually(startWait, "the command running again", func() bool { return ticks(e, "cmd") > before+2 })
 			if procState(cs) == "T" {
-				t.Error("robosled is still stopped after fg")
+				t.Error("evenkeel is still stopped after fg")
 			}
 			e.ReleaseChild("cmd")
-			e.Eventually(startWait, "robosled exits", func() bool { return procState(cs) == "" })
+			e.Eventually(startWait, "evenkeel exits", func() bool { return procState(cs) == "" })
 			if l := logLine(t, e, "cmd"); l["exit"] != float64(0) {
 				t.Errorf("run-log line %v, want exit 0", l)
 			}
@@ -463,7 +463,7 @@ func TestSignalTraces(t *testing.T) {
 	})
 
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP} {
-		t.Run("non-terminal/"+unix.SignalName(sig)+" to robosled", func(t *testing.T) {
+		t.Run("non-terminal/"+unix.SignalName(sig)+" to evenkeel", func(t *testing.T) {
 			e := State(t)
 			e.WriteConfig(cfg)
 			argv := cmdArgs(e, "cmd")

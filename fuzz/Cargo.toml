@@ -1,7 +1,7 @@
 # Fuzz targets for the parsers of what another process, an older client or a person writes. Not part
 # of the workspace: no released crate depends on this one or on its dependencies.
 [package]
-name = "robosled-fuzz"
+name = "evenkeel-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
@@ -15,7 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.13"
 lexopt = "0.3.2"
-robosled-core = { path = "../crates/robosled-core" }
+evenkeel-core = { path = "../crates/evenkeel-core" }
 serde = "1.0.229"
 serde_json = "1.0.154"
 

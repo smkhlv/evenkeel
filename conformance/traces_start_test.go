@@ -1,4 +1,4 @@
-//go:build robosled_testhooks && unix
+//go:build evenkeel_testhooks && unix
 
 package conformance
 
@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// A head that does not fit waits, and a ticket behind it waits behind it; `robosled start` on the
+// A head that does not fit waits, and a ticket behind it waits behind it; `evenkeel start` on the
 // second admits it at once with its full need, the room goes below zero, and the head keeps
 // waiting until the memory frees up. Mutation: make the run ignore its start request (Step never
 // checks start/) → start says the run has not answered, and the ticket behind never starts, red.
@@ -26,7 +26,7 @@ func TestTraceStartBehindTheHead(t *testing.T) {
 	st := e.Start("start", e.WaitTicket("behind").ID)
 	st.ExitCode(0)
 	e.WaitStarted("behind")
-	if out := st.Stdout(); out != "robosled: behind started now, out of turn; its full need (2 GiB) still counts\n" {
+	if out := st.Stdout(); out != "evenkeel: behind started now, out of turn; its full need (2 GiB) still counts\n" {
 		t.Errorf("start printed %q (stderr %q)", out, st.Stderr())
 	}
 	d := e.statusDoc()

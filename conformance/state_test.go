@@ -1,4 +1,4 @@
-//go:build robosled_testhooks && unix
+//go:build evenkeel_testhooks && unix
 
 package conformance
 
@@ -194,9 +194,9 @@ func readState(dir string) (Report, error) {
 	return r, nil
 }
 
-// formatLine parses FORMAT's line, `robosled-protocol <n>` with an optional final LF.
+// formatLine parses FORMAT's line, `evenkeel-protocol <n>` with an optional final LF.
 func formatLine(line []byte) (int, bool) {
-	digits, ok := bytes.CutPrefix(bytes.TrimSuffix(line, []byte("\n")), []byte("robosled-protocol "))
+	digits, ok := bytes.CutPrefix(bytes.TrimSuffix(line, []byte("\n")), []byte("evenkeel-protocol "))
 	if !ok || len(digits) == 0 || len(digits) > 9 || bytes.ContainsFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) {
 		return 0, false
 	}
@@ -341,7 +341,7 @@ func enterSection(ctx context.Context, dir string) (*os.File, error) {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, FormatFile)); errors.Is(err, fs.ErrNotExist) {
-		err = replaceFile(dir, FormatFile, fmt.Appendf(nil, "robosled-protocol %d\n", ourFormat))
+		err = replaceFile(dir, FormatFile, fmt.Appendf(nil, "evenkeel-protocol %d\n", ourFormat))
 		if err != nil {
 			f.Close()
 			return nil, err

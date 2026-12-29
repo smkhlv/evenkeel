@@ -3,11 +3,11 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use robosled_core::spec::{HoldName, Pid, WallNs};
-use robosled_core::wire::admitlock::AdmitLock;
-use robosled_core::wire::bodies::{Hold, Ticket};
-use robosled_core::wire::files::{Cancel, Degraded, Format, Gen, Order};
-use robosled_core::wire::strict::{ANY_INT, StrictObject, read_strict};
+use evenkeel_core::spec::{HoldName, Pid, WallNs};
+use evenkeel_core::wire::admitlock::AdmitLock;
+use evenkeel_core::wire::bodies::{Hold, Ticket};
+use evenkeel_core::wire::files::{Cancel, Degraded, Format, Gen, Order};
+use evenkeel_core::wire::strict::{ANY_INT, StrictObject, read_strict};
 
 macro_rules! round_trip {
     ($body:expr, $($t:ty),+) => {$(

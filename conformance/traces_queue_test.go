@@ -1,4 +1,4 @@
-//go:build robosled_testhooks && unix
+//go:build evenkeel_testhooks && unix
 
 package conformance
 
@@ -65,8 +65,8 @@ func checkDescriptors(t *testing.T, e Env, r ChildReport, holdName string) {
 	if got := r.FDs[3]; got != stat(t, filepath.Join(e.Dir, HoldsDir, holdName)) {
 		t.Errorf("fd 3 is %v, not the hold %s", got, holdName)
 	}
-	if r.Env["ROBOSLED_HOLD"] != holdName {
-		t.Errorf("ROBOSLED_HOLD = %q, want %s", r.Env["ROBOSLED_HOLD"], holdName)
+	if r.Env["EVENKEEL_HOLD"] != holdName {
+		t.Errorf("EVENKEEL_HOLD = %q, want %s", r.Env["EVENKEEL_HOLD"], holdName)
 	}
 	for _, n := range sortedFDs(r.FDs) {
 		if n > 3 {
@@ -139,7 +139,7 @@ func TestStateDirWithSpace(t *testing.T) {
 	r := e.WaitStarted("go")
 	h := e.WaitHold("go", startWait)
 	checkDescriptors(t, e, r, h.Name)
-	if r.Env["ROBOSLED_STATE_DIR"] != e.Dir {
+	if r.Env["EVENKEEL_STATE_DIR"] != e.Dir {
 		t.Errorf("environment %v", r.Env)
 	}
 
@@ -211,7 +211,7 @@ func TestStateDirWithSpace(t *testing.T) {
 	if len(rep.Holds) != 0 || len(live) != 0 || rep.Degraded != nil {
 		t.Errorf("state after the runs: holds %v, live tickets %v, degraded %v", rep.Holds, live, rep.Degraded)
 	}
-	d := e.StartCommand("/usr/bin/env", "PATH=/nonexistent", bins.robosled, "doctor") // none of the host's agents
+	d := e.StartCommand("/usr/bin/env", "PATH=/nonexistent", bins.evenkeel, "doctor") // none of the host's agents
 	if code := d.Wait(); code != 0 {
 		t.Errorf("doctor exited %d in the directory with a space; stdout:\n%s\nstderr:\n%s", code, d.Stdout(), d.Stderr())
 	}
@@ -246,7 +246,7 @@ func TestFreshMachineRunsQuietly(t *testing.T) {
 	if got := p.Stderr() + p.Stdout(); got != "" {
 		t.Errorf("a run on a fresh machine printed %q", got)
 	}
-	if r.Env["ROBOSLED_HOLD"] == "" || r.Env["ROBOSLED_UNBUDGETED"] != "" {
+	if r.Env["EVENKEEL_HOLD"] == "" || r.Env["EVENKEEL_UNBUDGETED"] != "" {
 		t.Errorf("environment %v, want a grant", r.Env)
 	}
 	rep := e.Status()
@@ -698,7 +698,7 @@ func publishHold(t *testing.T, e Env, point string, killed bool) {
 	e.WaitHold("W", startWait)
 	e.Reconcile()
 	h, ok := e.Hold("W")
-	if !ok || h.NeedMiB != 128 || r.Env["ROBOSLED_HOLD"] != h.Name {
+	if !ok || h.NeedMiB != 128 || r.Env["EVENKEEL_HOLD"] != h.Name {
 		t.Fatalf("after the reconciliation W's hold is %+v (present %v), its command saw %v", h, ok, r.Env)
 	}
 	restored(t, e, nil, []string{"W"}, nil, 128)
@@ -790,9 +790,9 @@ func TestOversizeRunsAlone(t *testing.T) {
 	o.ExitCode(0)
 	// The notice comes once, first; the wait that follows opens with its line and the reason;
 	// the run, having waited, ends with its summary.
-	if !regexp.MustCompile(`^robosled: needs 2 GiB, more than the \d+(\.\d)? [MG]iB the machine has above its reserve; starts only when no other robosled job runs and the reserve is free\n` +
-		`robosled: waiting for mem 2 GiB: position 1 \([^)]*\); needs 2 GiB, \d+ MiB free; holders: X pid \d+ mem 128 MiB \([^)]*\); if your tool has a time limit, [^\n]*\n` +
-		`robosled: O peaked at [^;\n]+; its need is fixed at 2 GiB\n$`).
+	if !regexp.MustCompile(`^evenkeel: needs 2 GiB, more than the \d+(\.\d)? [MG]iB the machine has above its reserve; starts only when no other evenkeel job runs and the reserve is free\n` +
+		`evenkeel: waiting for mem 2 GiB: position 1 \([^)]*\); needs 2 GiB, \d+ MiB free; holders: X pid \d+ mem 128 MiB \([^)]*\); if your tool has a time limit, [^\n]*\n` +
+		`evenkeel: O peaked at [^;\n]+; its need is fixed at 2 GiB\n$`).
 		MatchString(o.Stderr()) {
 		t.Errorf("stderr %q, want the oversize notice once, the first waiting line, then the summary", o.Stderr())
 	}
@@ -819,8 +819,8 @@ func TestFullDirectoryFailsOpen(t *testing.T) {
 	f := e.Run("F", "--mem", "256M")
 	r := e.WaitStarted("F")
 	h := e.WaitHold("F", startWait)
-	if r.Env["ROBOSLED_UNBUDGETED"] == "" ||
-		r.Env["ROBOSLED_UNBUDGETED"] == "format" || r.Env["ROBOSLED_HOLD"] == "" {
+	if r.Env["EVENKEEL_UNBUDGETED"] == "" ||
+		r.Env["EVENKEEL_UNBUDGETED"] == "format" || r.Env["EVENKEEL_HOLD"] == "" {
 		t.Errorf("command environment %v", r.Env)
 	}
 	if h.NeedMiB != 0 {
@@ -917,7 +917,7 @@ func TestStoppedInSectionDoesNotHangCallers(t *testing.T) {
 	s.ExitCode(0)
 }
 
-// runDocker starts `robosled run` of a helper child named docker, which reports and holds until
+// runDocker starts `evenkeel run` of a helper child named docker, which reports and holds until
 // ReleaseChild(name): a real program-rule command with no --restart. The label is name and flags go
 // before `--`.
 func (e Env) runDocker(name string, flags ...string) *Proc {

@@ -1,4 +1,4 @@
-//go:build robosled_testhooks && unix
+//go:build evenkeel_testhooks && unix
 
 package conformance
 
@@ -129,7 +129,7 @@ func stopRow(t *testing.T, e Env, flags ...string) (a, b *Proc) {
 
 // nested is the shell text of a pass-through labelled inner whose command holds until released.
 func nested(e Env) string {
-	return fmt.Sprintf(`%q run --label inner --mem 64M -- %q hold %q inner`, bins.robosled, bins.child, e.MarkDir)
+	return fmt.Sprintf(`%q run --label inner --mem 64M -- %q hold %q inner`, bins.evenkeel, bins.child, e.MarkDir)
 }
 
 // runScript starts a run labelled label whose command is sh -c script.
@@ -140,7 +140,7 @@ func runScript(e Env, label, script string, flags ...string) *Proc {
 
 // foreignFormat is a shell command that writes FORMAT naming the next format, which this client does
 // not implement.
-var foreignFormat = fmt.Sprintf(`printf 'robosled-protocol %d\n' > "$ROBOSLED_STATE_DIR/FORMAT"; `, ourFormat+1)
+var foreignFormat = fmt.Sprintf(`printf 'evenkeel-protocol %d\n' > "$EVENKEEL_STATE_DIR/FORMAT"; `, ourFormat+1)
 
 // lifeRows is the lifecycle, row by row. Live lines come every 30 s, so most runs here have none.
 var lifeRows = []lifeRow{
@@ -360,7 +360,7 @@ func (row lifeRow) outcome(t *testing.T, on bool) *lifeOutcome {
 	o := &lifeOutcome{runKeys: map[string][]string{}}
 	row.trace(t, e, o)
 	o.read(t, e)
-	if keep := os.Getenv("ROBOSLED_TELEMETRY_KEEP"); keep != "" && on {
+	if keep := os.Getenv("EVENKEEL_TELEMETRY_KEEP"); keep != "" && on {
 		for _, d := range []string{TelemetryDir, LogDir} {
 			if err := os.CopyFS(filepath.Join(keep, row.name, d), os.DirFS(filepath.Join(e.Dir, d))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				t.Error(err)

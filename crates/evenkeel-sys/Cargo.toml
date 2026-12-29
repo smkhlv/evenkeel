@@ -1,0 +1,20 @@
+[package]
+name = "evenkeel-sys"
+description = "Every kernel call evenkeel makes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+include = ["/src", "/LICENSE"]
+
+[features]
+testhooks = []
+
+[dependencies]
+libc.workspace = true
+rustix.workspace = true
+
+# The one crate with `unsafe`: it does not take the workspace's `unsafe_code = "forbid"`.
+[lints.clippy]
+all = { level = "warn", priority = -1 }

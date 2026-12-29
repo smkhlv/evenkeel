@@ -156,28 +156,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
-name = "robosled-core"
+name = "evenkeel-core"
 version = "1.2.0"
 dependencies = [
- "robosled-sys",
+ "evenkeel-sys",
  "serde",
  "serde_json",
  "toml",
 ]
 
 [[package]]
-name = "robosled-fuzz"
+name = "evenkeel-fuzz"
 version = "0.0.0"
 dependencies = [
  "lexopt",
  "libfuzzer-sys",
- "robosled-core",
+ "evenkeel-core",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "robosled-sys"
+name = "evenkeel-sys"
 version = "1.2.0"
 dependencies = [
  "libc",

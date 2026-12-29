@@ -1,4 +1,4 @@
-//go:build robosled_testhooks && unix
+//go:build evenkeel_testhooks && unix
 
 package conformance
 
@@ -40,7 +40,7 @@ func writeConfigAtomic(e Env, body string) {
 func writeFormat(e Env, n string) {
 	e.t.Helper()
 	tmp := filepath.Join(e.MarkDir, "FORMAT.partial")
-	if err := os.WriteFile(tmp, []byte("robosled-protocol "+n+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tmp, []byte("evenkeel-protocol "+n+"\n"), 0o600); err != nil {
 		e.t.Fatal(err)
 	}
 	if err := os.Rename(tmp, filepath.Join(e.Dir, FormatFile)); err != nil {
@@ -591,7 +591,7 @@ func TestUnknownFormatRunsUnbudgeted(t *testing.T) {
 	n := e.Run("N", "--mem", "128M")
 	for _, name := range []string{"W1", "W2", "N"} {
 		r := e.WaitStarted(name)
-		if r.Env["ROBOSLED_UNBUDGETED"] == "" || r.Env["ROBOSLED_HOLD"] != "" {
+		if r.Env["EVENKEEL_UNBUDGETED"] == "" || r.Env["EVENKEEL_HOLD"] != "" {
 			t.Errorf("%s's command environment %v", name, r.Env)
 		}
 		if _, ok := r.FDs[3]; ok {
@@ -612,7 +612,7 @@ func TestUnknownFormatRunsUnbudgeted(t *testing.T) {
 	}
 	sampler.check(t, 5, 256)
 	for _, p := range []*Proc{s, w1, w2, n} {
-		if !strings.Contains(p.Stderr(), "state format 1 is not supported; run robosled doctor --reset") {
+		if !strings.Contains(p.Stderr(), "state format 1 is not supported; run evenkeel doctor --reset") {
 			t.Errorf("%s did not print the format notice: %q", p.name, p.Stderr())
 		}
 	}
