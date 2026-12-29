@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "evenkeel": { "command": "evenkeel", "args": ["mcp"] }
+  }
+}

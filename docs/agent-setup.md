@@ -1,172 +1,129 @@
-# Evenkeel for coding agents
+# evenkeel for coding agents
 
-Claude Code and Codex load Evenkeel's plugin: its hook refuses a bare heavy command once and offers it
-back wrapped in `evenkeel run`. `evenkeel setup` prints the commands that install it for the agents on
-your `PATH`, and `evenkeel setup --apply` runs them for each agent that does not have the plugin enabled
-for you; one enabled for a single project does not count. Every other agent gets the same rule as a
-paragraph in the instructions file it reads:
+An agent that starts heavy commands on its own has to send them through the queue. There are three ways, from
+the one that needs no cooperation to the one that rests on it:
+
+| Way | For | What it takes |
+|---|---|---|
+| The hook puts `evenkeel run --` in front of heavy commands | Claude Code | `evenkeel setup --apply` |
+| The project's own scripts call `evenkeel run` | Every agent and every person | One line in each script |
+| The agent reads that it should | Every agent that reads an instructions file | The paragraph below |
+
+`evenkeel setup` says what it would do on this machine, and changes nothing. The paragraph it prints for the
+instructions file (`AGENTS.md`, `GEMINI.md` and the like):
 
 ```markdown
-Heavy commands (test suites, builds, type checks) run under evenkeel, which starts each one when the
-machine has the memory it needs: `evenkeel run --restart=yes -- <command>`. Use --restart=no for a
-command that changes anything outside its own output (migrations, deploys, pushes). If evenkeel says
-a command was stopped for memory, it runs it again by itself: do not run it again or change code.
+Heavy commands (builds, test suites, type checks) run through evenkeel, a queue that all agents on this
+machine share: `evenkeel run -- <command>`. It waits for its turn, runs the command and exits with the
+command's own status. Run it in the background if your shell has a time limit, and do not start it again
+while it waits. Add `--lock <name>` for something only one command may use at a time, such as a phone or a
+simulator. Servers and watchers, which never end, run without it.
 ```
 
-This is the paragraph `evenkeel setup` prints, word for word; a test keeps the two equal.
+A test keeps the two texts equal.
 
-## The plugin
-
-For Claude Code:
+## Claude Code
 
 ```sh
-claude plugin marketplace add robosled/robosled
-claude plugin install evenkeel@evenkeel
+evenkeel setup --apply
 ```
 
-For Codex:
+This writes the plugin, which the program carries, to `~/.local/share/evenkeel/claude-code` and runs the two
+`claude plugin` commands that install it from there. Nothing is downloaded. Do it again after an update of
+evenkeel: `evenkeel doctor` says when the plugin is of another version, or calls a program that is gone.
 
-```sh
-codex plugin marketplace add robosled/robosled
-codex plugin add evenkeel@evenkeel
-```
+The plugin has a hook, an MCP server and three skills; [its README](../plugin/README.md) lists them. It costs
+about 230 tokens a session, and a skill's text only when the agent uses it (`claude plugin details
+evenkeel@evenkeel`, Claude Code 2.1.322).
 
-Codex runs a plugin's hook only once you trust it in `/hooks`, and again after each update of the
-plugin. The hook runs with `python3` (3.9 or newer); without it the hook cannot run and the command
-runs unguarded.
-
-To remove the plugin and its marketplace from Claude Code:
+To take it out:
 
 ```sh
 claude plugin uninstall evenkeel@evenkeel
 claude plugin marketplace remove evenkeel
 ```
 
-From Codex:
+### What the hook does
+
+Before each shell command Claude Code asks `evenkeel hook`. When the command starts a heavy program, the hook
+answers with the same command, `evenkeel run --` put before that program:
+
+```text
+cd core && cargo test 2>&1 | tail -40
+cd core && evenkeel run -- cargo test 2>&1 | tail -40
+```
+
+`evenkeel hook --try 'COMMAND'` shows what it would make of a command. It never approves or refuses one. It
+leaves alone:
+
+- a line it does not fully understand, such as one with a `case`, a function or a syntax error, and a script
+  passed as text (`bash -c '…'`);
+- a command with `EVENKEEL_HOOK=off` in front of it;
+- servers and watchers (`npm run dev`, `vitest --watch`);
+- a command that a deny or ask rule of yours is about, in any of Claude Code's settings files. It cannot see
+  rules given on Claude Code's command line (`--settings`, `--disallowedTools`), and where a device manager
+  sets the rules it leaves every command alone.
+
+Which commands are heavy is in `crates/evenkeel/src/cmd/hook/shapes.rs`; `[hook]` in `config.toml` adds
+your own and takes some out.
+
+**Allow rules.** The rules are checked against the command as the hook returns it. A rule that allows
+`./gradlew` does not cover `evenkeel run -- ./gradlew check`. Add the narrow one,
+`Bash(evenkeel run -- ./gradlew *)`. **Never allow `Bash(evenkeel run *)`**: it allows every command there is.
+
+### The MCP server
+
+`evenkeel mcp` answers over stdin and stdout. Its four tools are commands of evenkeel's that only read:
+
+| Tool | Command | Answers |
+|---|---|---|
+| `status` | `evenkeel status` | What runs, who waits and for what |
+| `estimate` | `evenkeel estimate -- COMMAND` | How long a command takes, how much memory it reaches, when it would start |
+| `runs` | `evenkeel runs` | How the latest runs went, and why the slow ones were slow |
+| `free` | `evenkeel free` | What holds memory and could give it back |
+
+No tool starts a command: an MCP call has a time limit, and a queued build may wait longer than that. The shell
+tool of an agent can run it in the background and hears when it ends.
+
+## Other agents
+
+- **MCP.** The server is the command `evenkeel mcp`. For Codex: `codex mcp add evenkeel -- evenkeel mcp`.
+- **Skills.** After `evenkeel setup --apply` they are in `~/.local/share/evenkeel/claude-code/plugin/skills`, in
+  the Agent Skills format.
+- **The hook** is for Claude Code alone. Codex accepts a changed command only from a hook that also approves
+  it, which would take its own question to you away.
+
+None of this has been tried in an agent other than Claude Code.
+
+## A script of the project's
 
 ```sh
-codex plugin remove evenkeel@evenkeel
-codex plugin marketplace remove evenkeel
+if command -v evenkeel >/dev/null; then
+  exec evenkeel run --label "$(basename "$0")" -- ./gradlew check "$@"
+fi
+exec ./gradlew check "$@"
 ```
 
-Do not rely on this plugin in Grok's terminal app or in Factory Droid. Both can load plugins made for Claude
-Code, but Grok names the hook's input fields differently, and Droid the shell tool, so the hook does not
-recognise the command and it runs unguarded. Use [the skill](#the-skill) there.
-
-## Gemini CLI and Copilot CLI: an untested hook
-
-The same hook script can refuse a bare heavy command in Gemini CLI and in Copilot CLI. It follows
-their documentation as of 2026-12-23 (Gemini CLI 0.74.1, Copilot CLI 1.0.129) and is tested only
-against payloads written from it: **no run in either program has confirmed it**. So `evenkeel setup`
-does not install it and `evenkeel doctor` does not report it. Without it, both take the paragraph
-above.
-
-To try it, clone this repository (v1.0.2 and older do not have it), put the clone's path in place of
-`/path/to/evenkeel`, and restart the agent.
-
-For Gemini CLI, merge this into `~/.gemini/settings.json`; to remove it, delete the entry:
-
-```json
-{
-  "hooks": {
-    "BeforeTool": [
-      {
-        "matcher": "run_shell_command",
-        "hooks": [
-          {
-            "name": "evenkeel",
-            "type": "command",
-            "command": "python3 \"/path/to/evenkeel/integrations/claude-code/hooks/evenkeel_hook.py\" gemini || true",
-            "timeout": 10000
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Gemini CLI skips this hook, without a message, in a folder you have not trusted.
-
-For Copilot CLI, save this as `~/.copilot/hooks/evenkeel.json` (`$COPILOT_HOME/hooks/` when that is
-set); to remove it, delete the file:
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"/path/to/evenkeel/integrations/claude-code/hooks/evenkeel_hook.py\" copilot || true",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Keep `|| true`: both programs can deny a shell command when its hook fails, so without it a missing
-`python3` or a moved clone could block every one. For the same reason, do not install the Claude Code
-plugin in Copilot CLI: its command has no such guard.
-
-To check the hook, ask the agent to run `cargo test` in an empty folder (one you trust, for Gemini CLI).
-A working hook refuses it with a message that starts with `evenkeel:`. If the command runs instead, the
-hook does not work: remove it, and please open an issue. The hook refuses a command once per session, so
-check again in a new one.
-
-## The skill
-
-An agent that loads Agent Skills can install Evenkeel's skill instead:
-
-```sh
-npx skills add robosled/robosled
-```
-
-Grok's terminal app reads such skills only from your home directory, so add `-g` for it:
-
-```sh
-npx skills add robosled/robosled -g
-```
-
-The skill ([`skills/evenkeel/SKILL.md`](../skills/evenkeel/SKILL.md)) checks whether Evenkeel fits the
-machine, installs it after asking, wraps the heavy commands the agent runs (never the project's
-shared scripts), and verifies one wrapped run. `evenkeel setup` prints this command but never runs it.
-
-## Choosing `--restart`
-
-- `--restart=yes`: the command only reads the code and writes its own output (tests, builds, type
-  checks, linters). Under memory danger Evenkeel may stop it and run it again by itself.
-- `--restart=no`: the command changes something outside its own output (a migration, a deploy, a
-  push). It is never stopped and never run twice.
+It works where evenkeel is not installed, such as in CI. Under the hook the script is not queued twice: a run
+inside a run takes no second place.
 
 ## What an agent sees
 
-A command admitted at once prints nothing of Evenkeel's. A command that waited, or was stopped, gets
-lines on stderr:
+A command that starts at once prints nothing of evenkeel's. Otherwise there are lines on stderr:
 
-- `evenkeel: memory stop 1 of 3: … This is not a failure of its code …; do not run it again`: Evenkeel
-  stopped the command and starts it again itself.
-- at the end, `evenkeel: <label> peaked at <size>; its next run reserves <size>`, or `…; its need is
-  fixed at <size>` for a command whose need `--mem` or a pin sets: what the next run of the same
-  command will wait for.
+- `evenkeel: waiting for a slot: position 2 (40s); 2 of 2 slots are taken; holders: …`: it waits its turn. It
+  must not be started again.
+- `evenkeel: gradlew check@app was slow: it took 14m56s, usually 4m11s …; 1.7 heavy runs went on beside it …`:
+  the run is over, and this is why it took long.
+- `evenkeel: … was slow …; its record does not say why`: nothing in the record explains it.
+- `evenkeel: memory stop 1 of 3: …`: only for a command marked as safe to run again. evenkeel stopped it to
+  protect the machine and starts it again itself.
+- a line that says the command runs outside the queue: evenkeel itself has a problem, and the command still runs
+  ([how it fails](queue.md#when-evenkeel-itself-breaks)).
 
-## Checking the setup
+## In a sandbox
 
-```sh
-evenkeel doctor
-```
-
-Its `agents` section says, for Claude Code and Codex, whether the plugin is installed, and whether the
-`python3` the hook runs with is new enough. It never changes the exit status.
-
-Run this check inside the same sandbox the agent uses for builds. On macOS a sandbox can
-allow Evenkeel to measure the command and its workers while denying the full process list.
-It may also allow a cached Mach memory reading while denying swap counters. In that case
-admission can work even though the watchdog cannot detect memory danger. Near the limit,
-a concurrent job may wait for a fresh reading or exit 75 with `--no-wait`.
+Run `evenkeel doctor` inside the sandbox the agent uses for builds. The state directory
+(`~/Library/Application Support/evenkeel`, on Linux `~/.local/state/evenkeel`) and its neighbour with `.spare`
+at the end have to be writable there; else every command runs outside the queue. A sandbox may also hide the
+process list, and then the memory of build daemons is not counted.

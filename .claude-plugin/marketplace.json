@@ -1,0 +1,6 @@
+{
+  "name": "evenkeel",
+  "description": "A queue for the heavy commands that several coding agents run on one machine",
+  "owner": { "name": "evenkeel contributors" },
+  "plugins": [{ "name": "evenkeel", "source": "./plugin" }]
+}

@@ -76,6 +76,17 @@ pub fn paths() -> Result<Paths, StateError> {
     )
 }
 
+/// The folder of the user's that `setup` fills with the plugin for coding agents: beside the state
+/// directory under the override, else `<home>/.local/share/evenkeel/claude-code`.
+pub fn plugin_dir() -> Result<PathBuf, StateError> {
+    if std::env::var_os(STATE_DIR_ENV).is_some_and(|v| !v.is_empty()) {
+        let mut beside = paths()?.state_dir.into_os_string();
+        beside.push(".plugin");
+        return Ok(beside.into());
+    }
+    Ok(home()?.join(".local/share/evenkeel/claude-code"))
+}
+
 /// The value of the last entry named `key`, an empty one read as unset: a duplicated environment
 /// key is resolved one way everywhere, as the spawn primitive passes it on.
 pub fn env_value(env: &[(OsString, OsString)], key: &str) -> Option<OsString> {

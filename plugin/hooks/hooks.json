@@ -5,11 +5,7 @@
       {
         "matcher": "Bash",
         "hooks": [
-          {
-            "type": "command",
-            "command": "evenkeel hook || true",
-            "timeout": 10
-          }
+          { "type": "command", "command": "evenkeel", "args": ["hook"], "timeout": 10 }
         ]
       }
     ]

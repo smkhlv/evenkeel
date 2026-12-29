@@ -482,35 +482,20 @@ fn with_claude(name: &str, list: &str) -> (i32, String) {
 
 const PLUGIN: &str = "plugin evenkeel@evenkeel";
 const NOT: &str = "not installed or disabled (evenkeel setup)";
-const NO_PYTHON: &str =
-    "python3: not found; the hook cannot run (on macOS: xcode-select --install)";
 
-/// With only `claude` on `PATH`, doctor names claude and not codex; without `python3`, it says
-/// the hook cannot run, which is no problem (`missing_python_is_info_only`). Mutations: list both
-/// agents; count the missing `python3` as a problem (exit 1).
-#[test]
-fn agents_section_names_found_agents() {
-    let (code, out) = with_claude("agents", "[]");
-    let ok = out.contains("\nclaude: plugin ") && !out.contains("codex");
-    assert!(ok && code == 0 && out.contains(NO_PYTHON), "{out}");
-}
-
-/// The plugin is installed when an entry has exactly its id and is enabled: in Claude Code's
-/// array, or in Codex's `installed`; another marketplace's plugin of that name is not it. Codex's
-/// line says its hook waits for trust. A plugin enabled for the project alone is
-/// not the user's. Mutations: match the id by its prefix (the `evenkeel@other` row says installed);
-/// give Codex Claude's line; leave the scope unread.
+/// The plugin is installed when an entry has exactly its id and is enabled for the user; another
+/// marketplace's plugin of that name is not it, and one enabled for the project alone is not the
+/// user's. Without `claude` on `PATH` nothing is said of it. Mutations: match the id by its prefix
+/// (the `evenkeel@other` row says installed); leave the scope unread.
 #[test]
 fn plugin_enabled_and_absent_named() {
+    let unread = "installed, but its hook cannot be read (evenkeel setup --apply writes it anew)";
     let rows = [
-        (
-            r#"[{"id":"evenkeel@evenkeel","enabled":true}]"#,
-            "installed",
-        ),
+        (r#"[{"id":"evenkeel@evenkeel","enabled":true}]"#, unread),
         (
             r#"[{"id":"evenkeel@evenkeel","scope":"project","enabled":true},
                 {"id":"evenkeel@evenkeel","scope":"user","enabled":true}]"#,
-            "installed",
+            unread,
         ),
         (
             r#"[{"id":"evenkeel@evenkeel","scope":"local","enabled":true}]"#,
@@ -518,20 +503,59 @@ fn plugin_enabled_and_absent_named() {
         ),
         (r#"[{"id":"evenkeel@other","enabled":true}]"#, NOT),
         (r#"[{"id":"evenkeel@evenkeel","enabled":false}]"#, NOT),
+        ("[]", NOT),
     ];
     for (list, want) in rows {
-        let (out, line) = (with_claude("plugin", list).1, format!("{PLUGIN} {want}\n"));
-        assert!(out.contains(&format!("\nclaude: {line}")), "{out}");
+        let ((code, out), line) = (with_claude("plugin", list), format!("{PLUGIN} {want}\n"));
+        assert!(
+            code == 0 && out.contains(&format!("\nclaude: {line}")),
+            "{out}"
+        );
     }
-    let s = Scratch::new("codex");
-    let list = r#"{"installed":[{"pluginId":"evenkeel@evenkeel","enabled":true}],"available":[]}"#;
-    s.fake("codex", &format!("echo '{list}'"));
+    let s = Scratch::new("no-agent");
     let out = doctor(&s.state(), &[]).1;
-    let trust = "installed; Codex runs its hook once you trust it in /hooks, and again after each";
-    assert!(
-        out.contains(&format!("\ncodex: {PLUGIN} {trust} plugin update\n")),
-        "{out}"
-    );
+    assert!(!out.contains("plugin"), "{out}");
+    // Its own name on PATH is for the scripts that call it by that.
+    let note = "\nnote: evenkeel is not on PATH, ";
+    assert!(out.contains(note), "{out}");
+    s.fake("evenkeel", "");
+    let out = doctor(&s.state(), &[]).1;
+    assert!(!out.contains(note), "{out}");
+}
+
+/// An installed plugin is told by what its hook calls: a program that is there, one that is gone, and
+/// one of another version. Mutations: say installed without looking for the program; leave the version
+/// uncompared.
+#[test]
+fn what_the_plugin_calls() {
+    let s = Scratch::new("calls");
+    let hooks = s.0.join("plugin/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let ours = env!("CARGO_PKG_VERSION");
+    let again = "(evenkeel setup --apply writes it anew)";
+    let there = env!("CARGO_BIN_EXE_evenkeel");
+    let old = format!("installed, of version 0.0.1 where this is {ours} {again}; it calls {there}");
+    let gone = format!("installed, but it calls /gone/evenkeel, which is not there {again}");
+    let rows = [
+        (there, ours, format!("installed; it calls {there}")),
+        (there, "0.0.1", old),
+        ("/gone/evenkeel", ours, gone),
+    ];
+    for (program, version, want) in rows {
+        let hook = format!(
+            r#"{{"hooks":{{"PreToolUse":[{{"hooks":[{{"command":"{program}","args":["hook"]}}]}}]}}}}"#
+        );
+        std::fs::write(hooks.join("hooks.json"), hook).unwrap();
+        let folder = s.0.join("plugin");
+        let list = format!(
+            r#"[{{"id":"evenkeel@evenkeel","enabled":true,"version":"9","folderVersion":"{version}","readFromFolder":"{}"}}]"#,
+            folder.display()
+        );
+        s.fake("claude", &format!("echo '{list}'"));
+        let (code, out, _) = doctor(&s.state(), &[]);
+        let line = format!("\nclaude: {PLUGIN} {want}\n");
+        assert!(code == 0 && out.contains(&line), "{out}\nwant{line}");
+    }
 }
 
 /// A `plugin list` that does not end is given up after 10 s with its whole process group, the
@@ -562,36 +586,19 @@ fn slow_plugin_list_could_not_tell() {
     assert!(!left, "the plugin list's child outlived doctor");
 }
 
-/// A `python3` older than 3.9 is named; 3.10 is newer, compared as numbers. Mutation: compare the
-/// version as a string (`"3.10" < "3.9"`).
-#[test]
-fn old_python_named() {
-    for (version, want) in [("3.8.10", "the hook needs 3.9 or newer"), ("3.10.1", "ok")] {
-        let s = Scratch::new("python");
-        s.fake("claude", "echo '[]'");
-        s.fake("python3", &format!("echo 'Python {version}'"));
-        let (out, line) = (doctor(&s.state(), &[]).1, format!("{version}: {want}"));
-        assert!(out.contains(&format!("\npython3 {line}\n")), "{out}");
-    }
-}
-
 /// A probe that fails says how it ended in words. Mutation: print the exit's `Debug` form.
 #[test]
 fn failed_probe_says_how_it_ended() {
     let s = Scratch::new("probe");
     s.fake("claude", "echo broken >&2; exit 1");
-    s.fake("python3", "echo gone >&2; kill -9 $$");
     let out = doctor(&s.state(), &[]).1;
     let claude = format!("\nclaude: {PLUGIN} could not tell (exited 1: broken)\n");
-    let python = "\npython3: could not tell its version (was killed by signal 9: gone)\n";
-    assert!(out.contains(&claude) && out.contains(python), "{out}");
-}
-
-/// Without an agent, `python3` is not checked. Mutation: always check it.
-#[test]
-fn no_agent_no_python_check() {
-    let s = Scratch::new("no-agent");
-    s.fake("python3", "echo 'Python 3.8.10'");
+    assert!(out.contains(&claude), "{out}");
+    s.fake("claude", "echo gone >&2; kill -9 $$");
     let out = doctor(&s.state(), &[]).1;
-    assert!(!out.contains("python3"), "{out}");
+    let killed = "could not tell (was killed by signal 9: gone)\n";
+    assert!(
+        out.contains(&format!("\nclaude: {PLUGIN} {killed}")),
+        "{out}"
+    );
 }

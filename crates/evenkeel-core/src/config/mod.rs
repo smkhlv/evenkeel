@@ -13,7 +13,7 @@ pub mod paths;
 pub mod rule;
 
 pub use file::{Config, Machine, Mode, Settings, machine, read};
-pub use paths::{Paths, paths};
+pub use paths::{Paths, paths, plugin_dir};
 pub use rule::{Rule, Slots};
 
 #[cfg(test)]

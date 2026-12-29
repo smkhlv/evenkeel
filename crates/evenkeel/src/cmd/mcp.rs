@@ -23,8 +23,9 @@ const MAX_LINE: u64 = 4 << 20;
 /// What the agent is told of the server before any tool.
 const INSTRUCTIONS: &str = "evenkeel is the queue for heavy commands (builds, test runs, checks) on \
 this computer, which several agents share. Start such a command in your shell as `evenkeel run -- \
-COMMAND`: it waits for its turn, runs, and exits with the command's own status; run it in the \
-background if your shell has a time limit. Do not start it again while it waits. These tools only \
+COMMAND`: it waits for its turn, runs, and exits with the command's own status. In Claude Code \
+evenkeel's plugin does that by itself for the usual build and test commands: write those as they are. \
+Run them in the background if your shell has a time limit, and do not start one again while it waits. These tools only \
 answer questions: `status` what runs and who waits, `estimate` how long a command takes and when it \
 would start, `runs` how the latest ones went and why some were slow, `free` what holds memory.";
 

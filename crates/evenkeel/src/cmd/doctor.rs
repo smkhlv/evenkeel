@@ -1,7 +1,7 @@
 //! `evenkeel doctor [--clear] [--reset]`: the state directory, its filesystem, its permissions,
 //! its format, the configuration, the degraded record and the readings the watchdog stands on,
-//! each checked and reported; then, for information only, the coding agents on `PATH` with their
-//! plugin and the hook's `python3`. `--clear` removes the degraded record; `--reset` recreates the
+//! each checked and reported; then, for information only, the plugin in Claude Code when that is on
+//! `PATH`, and the program its hook calls. `--clear` removes the degraded record; `--reset` recreates the
 //! directory as this format when nothing in it is live (`Engine::reset` does the removing).
 
 use std::io::ErrorKind::NotFound;
@@ -21,9 +21,10 @@ use evenkeel_core::store::degraded::DegradedRecord;
 use evenkeel_core::store::format::FormatState;
 use evenkeel_core::store::section::Busy;
 use evenkeel_sys::fs::{Dir, FsKind};
+use evenkeel_sys::spawn::is_executable;
 
 use crate::cli::DoctorOpts;
-use crate::cmd::setup::{self, PLUGIN, PluginState};
+use crate::cmd::setup::{self, Installed, PLUGIN, PluginState};
 use crate::cmd::status::{degraded_since, unread};
 use crate::exit::{ExitStatus, Io};
 use crate::support::{RealClock, ignored_text, refusal, section_holder_text, since};
@@ -367,28 +368,47 @@ fn readings(f: &mut Findings, snap: &Snapshot, sampler: &mut Sampler) {
     });
 }
 
-/// The agents on `PATH`, each with its plugin's state, then the hook's `python3`; nothing when no
-/// agent is found.
+/// Whether agents and scripts find evenkeel by its name, and the plugin's state in Claude Code; nothing
+/// of that when it is not on `PATH`.
 fn agents(f: &mut Findings) {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = setup::detect_agents(&path);
-    if found.is_empty() {
+    if setup::on_path("evenkeel").is_none() {
+        let me = std::env::current_exe().unwrap_or_default();
+        let folder = me.parent().unwrap_or(Path::new("")).as_os_str();
+        f.line(format!(
+            "note: evenkeel is not on PATH, so who calls it by its name does not find it; this one \
+             is in {}",
+            escaped(folder.as_encoded_bytes())
+        ));
+    }
+    let Some(claude) = setup::claude() else {
         return;
+    };
+    let state = match setup::plugin_state(&claude) {
+        PluginState::Enabled(i) => installed(&i),
+        PluginState::ProjectOnly => {
+            "enabled for this project only, not for the user (evenkeel setup)".into()
+        }
+        PluginState::Absent => "not installed or disabled (evenkeel setup)".into(),
+        PluginState::CouldNotTell(why) => format!("could not tell ({why})"),
+    };
+    f.line(format!("claude: plugin {PLUGIN} {state}"));
+}
+
+/// What `i` calls, and why that does not work or is not this program's own plugin.
+fn installed(i: &Installed) -> String {
+    let again = "(evenkeel setup --apply writes it anew)";
+    let Some(program) = &i.calls else {
+        return format!("installed, but its hook cannot be read {again}");
+    };
+    let calls = escaped(program.as_os_str().as_encoded_bytes());
+    if !is_executable(program) {
+        return format!("installed, but it calls {calls}, which is not there {again}");
     }
-    let env: Vec<_> = std::env::vars_os().collect();
-    for a in found {
-        let state = match setup::plugin_state(a, &env) {
-            PluginState::Enabled if a.0 == "codex" => format!("installed; {}", setup::CODEX_TRUST),
-            PluginState::Enabled => "installed".into(),
-            PluginState::ProjectOnly => {
-                "enabled for this project only, not for the user (evenkeel setup)".into()
-            }
-            PluginState::Absent => "not installed or disabled (evenkeel setup)".into(),
-            PluginState::CouldNotTell(why) => format!("could not tell ({why})"),
-        };
-        f.line(format!("{}: plugin {PLUGIN} {state}", a.0));
+    let ours = env!("CARGO_PKG_VERSION");
+    match escaped(i.version.as_bytes()) {
+        v if v == ours => format!("installed; it calls {calls}"),
+        v => format!("installed, of version {v} where this is {ours} {again}; it calls {calls}"),
     }
-    f.line(setup::python_line(&path));
 }
 
 /// Whether nothing is at `p`.

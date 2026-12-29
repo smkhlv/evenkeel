@@ -71,128 +71,123 @@ fn ended(mut child: Child, within: Duration) -> (i32, String, String) {
     (code, text(out.stdout), text(out.stderr))
 }
 
-const SNIPPET: &str = "`evenkeel run --restart=yes -- <command>`";
-const SKILL: &str = "or install the skill: npx skills add robosled/robosled\n";
+const SNIPPET: &str = "`evenkeel run -- <command>`";
+const EXE: &str = env!("CARGO_BIN_EXE_evenkeel");
 
-/// With only `codex` on `PATH`: codex's two commands, how to undo them, its trust step and that
-/// `--apply` runs them, no claude line, the snippet for every other agent and the skill, exit 0, and
-/// without `--apply` nothing run (`without_apply_runs_nothing`). Mutations: print every agent's
-/// commands; run them regardless of `--apply`; leave out the line after the commands.
-#[test]
-fn prints_commands_for_found_agents_only() {
-    let s = Scratch::new("codex");
-    s.agent("codex", "");
-    let (code, out, _) = s.run(&["setup"]);
-    let want = "  codex plugin marketplace add robosled/robosled\n  \
-                codex plugin add evenkeel@evenkeel\n  \
-                (Codex runs its hook once you trust it in /hooks, and again after each plugin update)\n  \
-                (undo: codex plugin remove evenkeel@evenkeel; \
-                codex plugin marketplace remove evenkeel)\n\
-                evenkeel setup --apply runs the commands of each agent without the plugin.\n";
-    let ok = code == 0 && out.contains(want) && !out.contains("claude");
-    assert!(ok && out.contains(SNIPPET) && out.ends_with(SKILL), "{out}");
-    assert!(!s.0.join("calls").exists());
-}
-
-/// With no agent on `PATH`, the snippet and the skill alone, exit 0.
-#[test]
-fn no_agent_prints_snippet() {
-    let (code, out, _) = Scratch::new("none").run(&["setup"]);
-    let ok = code == 0 && out.contains(SNIPPET) && out.ends_with(SKILL);
-    assert!(ok && !out.contains("plugin"), "{out}");
-}
-
-/// `--apply` runs the commands in order and stops at the first that fails, saying which and how,
-/// with 1. Mutation: go on after a failure (codex's commands run).
-#[test]
-fn apply_runs_in_order_and_stops_at_failure() {
-    let s = Scratch::new("fails");
-    s.agent("claude", "[ \"$2\" = install ] && exit 3; exit 0");
-    s.agent("codex", "");
-    let (code, _, err) = s.run(&["setup", "--apply"]);
-    let calls = std::fs::read_to_string(s.0.join("calls")).unwrap();
-    let want = "claude plugin list --json\n\
-                claude plugin marketplace add robosled/robosled\n\
-                claude plugin install evenkeel@evenkeel\n";
-    assert_eq!((code, calls.as_str()), (1, want), "{err}");
-    let said = "evenkeel: setup: claude plugin install evenkeel@evenkeel exited 3\n";
-    assert!(err.ends_with(said), "{err}");
-}
-
-/// `--apply` with every command succeeding ends with doctor's report and exits with its status.
-/// Mutation: exit 0 without running doctor.
-#[test]
-fn apply_ends_with_doctor_status() {
-    let s = Scratch::new("doctor");
-    s.agent("claude", "[ \"$2\" = list ] && echo '[]'; exit 0");
-    let (code, out, err) = s.run(&["setup", "--apply"]);
-    let ok = code == 0 && out.ends_with("no problems found\n");
-    assert!(ok, "{out}{err}");
-    let calls = std::fs::read_to_string(s.0.join("calls")).unwrap();
-    let first = calls.starts_with("claude plugin list --json\nclaude plugin marketplace add ");
-    assert!(
-        first && calls.ends_with("claude plugin list --json\n"),
-        "{calls}"
-    );
-}
-
-/// An agent whose plugin is enabled is named and skipped, so its refusal of a repeated command cannot
-/// keep the next agent from the hook. Mutations: run every agent's commands (claude's `add` ends it);
-/// leave the marketplace out of claude's undo.
-#[test]
-fn apply_skips_an_agent_that_has_the_plugin() {
-    let s = Scratch::new("skips");
-    let list = r#"[{"id":"evenkeel@evenkeel","enabled":true}]"#;
-    s.agent(
-        "claude",
-        &format!("[ \"$2\" = list ] && echo '{list}' || exit 1"),
-    );
-    s.agent(
-        "codex",
-        "[ \"$2\" = list ] && echo '{\"installed\":[]}'; exit 0",
-    );
-    let (code, out, err) = s.run(&["setup", "--apply"]);
-    let calls = std::fs::read_to_string(s.0.join("calls")).unwrap();
-    let want = "claude plugin list --json\ncodex plugin list --json\n\
-                codex plugin marketplace add robosled/robosled\ncodex plugin add evenkeel@evenkeel\n";
-    assert!(code == 0 && calls.starts_with(want), "{calls}{err}");
-    let said = "\nclaude: looking for the plugin (up to 10s)\n\
-                claude: skipped, it has the plugin evenkeel@evenkeel already\n\
-                codex: looking for the plugin (up to 10s)\n";
-    let undo = "\n  (undo: claude plugin uninstall evenkeel@evenkeel; \
-                claude plugin marketplace remove evenkeel)\n";
-    assert!(out.contains(said) && out.contains(undo), "{out}");
-}
-
-/// The plugin enabled for one project does not count: the commands, whose install is for the user,
-/// run. An agent that gives no list is named with why, and its commands run too. Mutations: take a
-/// project's entry for the user's (claude is skipped); say nothing of a list that failed.
-#[test]
-fn apply_installs_for_the_user_beside_a_project_or_no_answer() {
-    let s = Scratch::new("scope");
-    for (scope, why) in [
-        ("project", ""),
-        ("local", ""),
-        (
-            "",
-            "claude: could not tell (exited 7); running its commands\n",
-        ),
-    ] {
-        let _ = std::fs::remove_file(s.0.join("calls"));
-        let list = format!(
-            r#"[{{"id":"evenkeel@evenkeel","scope":"{scope}","enabled":true,"projectEnabled":true}}]"#
-        );
-        let list = match scope {
-            "" => "exit 7".into(),
-            _ => format!("echo '{list}'"),
-        };
-        s.agent("claude", &format!("[ \"$2\" = list ] && {list}; exit 0"));
-        let (code, out, err) = s.run(&["setup", "--apply"]);
-        let calls = std::fs::read_to_string(s.0.join("calls")).unwrap();
-        let ran = calls.contains("claude plugin install evenkeel@evenkeel\n");
-        assert!(code == 0 && ran && out.contains(why), "{scope}: {out}{err}");
-        assert!(!out.contains("skipped"), "{scope}: {out}");
+impl Scratch {
+    /// The folder the plugin goes to.
+    fn plugin(&self) -> PathBuf {
+        self.0.join("state.plugin")
     }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.0.join("calls")).unwrap_or_default()
+    }
+
+    /// The two commands that install the plugin, as the fake writes them down.
+    fn installs(&self) -> String {
+        let at = self.plugin();
+        format!(
+            "claude plugin marketplace add {}\nclaude plugin install evenkeel@evenkeel\n",
+            at.display()
+        )
+    }
+}
+
+/// Without `--apply` it says where the plugin would go, which commands would install it and how to undo
+/// them, gives the paragraph and the server's command for other agents, and does nothing. Without
+/// `claude` on `PATH` it names no command of it. Mutations: write or run without `--apply`; leave
+/// out how to undo it.
+#[test]
+fn says_what_it_would_do() {
+    let s = Scratch::new("says");
+    let (code, out, _) = s.run(&["setup"]);
+    assert!(code == 0 && out.contains(SNIPPET), "{out}");
+    assert!(!out.contains("claude plugin"), "{out}");
+    s.agent("claude", "");
+    let (code, out, _) = s.run(&["setup"]);
+    let commands = s.installs().replace("claude plugin", "  claude plugin");
+    let undo = "To undo: claude plugin uninstall evenkeel@evenkeel; claude plugin marketplace \
+                remove evenkeel\n";
+    let server = format!("\n  codex mcp add evenkeel -- {EXE} mcp\n");
+    for want in [&commands, undo, SNIPPET, &server] {
+        assert!(code == 0 && out.contains(want), "{out}\nwant {want}");
+    }
+    assert!(!s.plugin().exists() && s.calls().is_empty());
+}
+
+/// `--apply` writes the plugin, with this very program in its hook and its server, runs the two
+/// commands in order and ends with doctor's report and status. Done again it does the same, over an
+/// older plugin's files. Mutations: run the commands before the files are there; exit 0 without doctor.
+#[test]
+fn apply_installs_the_plugin() {
+    let s = Scratch::new("applies");
+    let at = s.plugin();
+    let there = "[ \"$2\" = list ] && { echo '[]'; exit 0; }
+                 [ -e \"${0%/*}/../state.plugin/plugin/.mcp.json\" ] || exit 9";
+    s.agent("claude", there);
+    for round in ["", "again"] {
+        let _ = std::fs::remove_file(s.0.join("calls"));
+        let (code, out, err) = s.run(&["setup", "--apply"]);
+        assert!(
+            code == 0 && out.ends_with("no problems found\n"),
+            "{round} {out}{err}"
+        );
+        assert_eq!(
+            s.calls(),
+            s.installs() + "claude plugin list --json\n",
+            "{round}"
+        );
+        let hooks = std::fs::read_to_string(at.join("plugin/hooks/hooks.json")).unwrap();
+        assert!(
+            hooks.contains(&format!("\"command\": \"{EXE}\"")),
+            "{hooks}"
+        );
+        let skill = std::fs::read_to_string(at.join("plugin/skills/heavy-commands/SKILL.md"));
+        assert!(skill.unwrap().starts_with("---\nname: heavy-commands\n"));
+        let left = std::fs::read_dir(at.join("plugin/hooks")).unwrap().count();
+        assert_eq!(left, 1, "{round}");
+        std::fs::write(at.join("plugin/skills/heavy-commands/SKILL.md"), "old").unwrap();
+    }
+}
+
+/// A command that fails ends it, with which and how, and 1. Mutation: go on after a failure.
+#[test]
+fn apply_stops_at_a_failure() {
+    let s = Scratch::new("fails");
+    s.agent("claude", "[ \"$2\" = marketplace ] && exit 3; exit 0");
+    let (code, _, err) = s.run(&["setup", "--apply"]);
+    let first = s.installs().lines().next().unwrap().to_owned();
+    assert_eq!((code, s.calls()), (1, format!("{first}\n")), "{err}");
+    assert_eq!(err, format!("evenkeel: setup: {first} exited 3\n"));
+}
+
+/// A folder that is a link leads to files that are not setup's to replace, such as a clone's: it says so
+/// and touches none. Without `claude` the files are there for another agent, and 1 says that nothing
+/// was installed. Mutation: write through the link.
+#[test]
+fn apply_writes_through_no_link() {
+    let s = Scratch::new("link");
+    let clone = s.0.join("clone");
+    std::fs::create_dir_all(clone.join("skills")).unwrap();
+    std::fs::create_dir(s.plugin()).unwrap();
+    std::os::unix::fs::symlink(&clone, s.plugin().join("plugin")).unwrap();
+    s.agent("claude", "");
+    let (code, _, err) = s.run(&["setup", "--apply"]);
+    let said = format!("{} is a link\n", s.plugin().join("plugin").display());
+    assert!(code == 1 && err.ends_with(&said), "{err}");
+    let left: Vec<_> = std::fs::read_dir(&clone).unwrap().collect();
+    assert_eq!((left.len(), s.calls().as_str()), (1, ""));
+
+    let s = Scratch::new("alone");
+    let (code, out, err) = s.run(&["setup", "--apply"]);
+    assert!(
+        code == 1 && out.starts_with("wrote the plugin to "),
+        "{out}"
+    );
+    let said = "evenkeel: setup: claude is not on PATH, so nothing was installed\n";
+    assert_eq!(err, said);
+    assert!(s.plugin().join("plugin/.mcp.json").exists());
 }
 
 /// A command that reads its stdin gets end of file, not setup's own stdin, which a test holds open

@@ -1,0 +1,8 @@
+{
+  "name": "evenkeel",
+  "version": "0.1.0",
+  "description": "Puts heavy builds and test runs into evenkeel's queue, and answers what runs, how long a command takes and why one was slow",
+  "author": { "name": "evenkeel contributors" },
+  "license": "MIT",
+  "keywords": ["builds", "tests", "queue", "parallel agents"]
+}
