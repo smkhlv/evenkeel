@@ -684,7 +684,14 @@ fn a_stop_signals_only_the_run_of_a_live_hold() {
         "a refused stop ended the sleep"
     );
 
-    let sent = format!("0 | evenkeel: sent SIGTERM to pid {pid}, the run of hold {ok} | ");
+    // The test keeps the hold's lock, as a process that the command left behind would.
+    let holds = std::fs::read_dir(s.state().join("holds")).unwrap();
+    let mut holds = holds.map(|h| h.unwrap().path().display().to_string());
+    let file = holds.find(|h| h.contains(&ok)).unwrap();
+    let sent = format!(
+        "0 | evenkeel: sent SIGTERM to pid {pid}, the run of hold {ok}/evenkeel: a process that it \
+         left behind goes on; `lsof '{file}'` names it | "
+    );
     assert_eq!(evenkeel(&s.state(), &["stop", &ok], &[]), sent);
     let status = ended(&mut sleep.0, Duration::from_secs(10));
     assert_eq!(status.signal(), Some(15), "{status}");

@@ -83,8 +83,8 @@ On the owner's Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29, unless another date is
 
 ### How it was tried
 
-- **Tests**: 823 with the pause points that only tests have, 673 without them, none failed. The test of a rule was seen
-  to fail on code that breaks the rule.
+- **Tests**: 826 with the pause points that only tests have, 676 without them, none failed. The tests of the new rules
+  were seen to fail on code that breaks them.
 - **Random input** for everything that is read from a file, a command line or an agent: 17 million tries in two rounds,
   nothing found.
 - **An agent told to break it**, for 30 minutes, and then twice for 10 on the fixes alone. It found 14 faults that would
