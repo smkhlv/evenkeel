@@ -1356,8 +1356,9 @@ Past a hold or a ticket without a typical run time, nobody can tell. It informs 
 > **Implementation note.** The CLI calls a run light when its label has at least 5 counted runs among its
 > last 20 that measured their memory and its model expects a short and small run (section 20.2). While
 > there is no model that can say so, the run is light when the 90th percentiles of those runs' figures are
-> at most 30 s of run time and 2 GiB of memory (section 5.4); with `small` also when they are at most 1 GiB and one core, the run's `cpu_s` over its
-> `ran_s` (section 20.1), however long it takes, and every one of those runs measured its CPU time.
+> at most 30 s of run time and 2 GiB of memory (section 5.4). With `small` it is light also when those
+> percentiles are at most 1 GiB and one core, the run's `cpu_s` over its `ran_s` (section 20.1), however
+> long it takes, and every one of those runs measured its CPU time.
 
 ### 12.7 Locks
 
@@ -1835,7 +1836,8 @@ that had not ended by then.
   such a forecast stay under 2 GiB. The bound is the largest that lets at most 2 % of the runs of 2 min
   or more past, judged by forecasts of runs the model had not seen; with fewer than 50 such runs there is
   none, and the label's own history decides (section 12.6). Under the slots rule the foretold run time is
-  the request's `typical_s`. What a run reserves it does not change.
+  the request's `typical_s`. What a run reserves it does not change. It is not asked about a label with no
+  counted run: what it said would be the time of other commands.
 - **When it learns.** At the end of a run, after its slot is free and its line written, when the log has
   grown by 12 KiB since, or was rotated; and when `evenkeel learn` is run.
 - **Which model.** A linear one to begin with. Once a week, after a run of 5 min or more, boosted trees and
