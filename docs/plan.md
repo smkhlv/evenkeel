@@ -1,7 +1,7 @@
 # evenkeel: the plan
 
-**Status, 2026-12-29: stages 1 to 3 are written and tested. evenkeel is installed on its author's Mac and told only to
-record. Nothing goes through it yet, and [what is left](#4-what-is-left) needs days of records.**
+**Status, 2026-12-29: stages 1 to 3 are written and tested. evenkeel is installed on its author's Mac and records real
+runs there since that day. It decides nothing yet: [what is left](#4-what-is-left) needs days of records.**
 
 evenkeel decides when heavy commands (builds, test runs) may start on one Mac shared by several coding agents. It measures
 every run, learns from it, and says why a run was slow. It is a fork of
@@ -62,8 +62,8 @@ On that Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29.
 - [x] Linked daemons counted.
 - [x] Records with what learning needs.
 - [x] Shadow mode, for one run (`--shadow`) or the machine (`evenkeel mode shadow`).
-- [x] The project's slot script starts its commands through `evenkeel run --shadow` when evenkeel is installed. **Not in use
-      yet.**
+- [x] The project's slot script starts its commands through `evenkeel run --shadow` when evenkeel is installed. In use since
+      2026-12-29.
 
 ### Stage 2. The queue
 
@@ -95,9 +95,11 @@ On that Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29.
   good, `make -j` lost its job pipe, the hook passed an alias over, a long suite passed for light, and `stop` could end a
   program that the command had not started. All are fixed, each with a test.
 - **Two sessions of Claude Code** with the plugin, in a profile made for that.
+- **The same in the profile that is in daily use**, after `evenkeel setup --apply`. In auto mode the command that the hook
+  returned ran without a question and was recorded, and the MCP server answered. The other plugins and settings stayed as
+  they were.
 
-Not tried: a working day of real builds through the queue, real memory pressure, `evenkeel setup --apply` in a profile that
-is in daily use, Linux.
+Not tried: a working day of real builds through the queue, real memory pressure, Linux.
 
 ### Known gaps
 
@@ -111,6 +113,9 @@ is in daily use, Linux.
   short ones.
 - Nothing warns of a disk that is almost full. On the day this was written build folders filled it once, and no command
   could start.
+- `evenkeel setup --apply` calls the `claude` on the `PATH`. One older than the desktop app's rewrites the list of installed
+  plugins and drops a field that the app had written there (`entryDeclarations`, 2.1.322 against 2.1.358). The plugins
+  still load, and the app puts most of the fields back.
 
 ### What came out differently
 
@@ -125,7 +130,9 @@ is in daily use, Linux.
 
 ## 4. What is left
 
-1. **Start recording.** The changed slot script goes into use, and the plugin into the Claude Code of that Mac.
+1. **Start recording.** Done on 2026-12-29: the changed slot script is on the project's main branch, and the plugin is in
+   the Claude Code of that Mac. Two things are not recorded: builds of a working copy that still has the old script, and
+   commands of a session that was open before and has not had `/reload-plugins`.
 2. **Collect 200 heavy runs**, 3 to 4 days at 62 a day, in `shadow`. No command may fail or change its exit status because
    of evenkeel.
 3. **Look at the records**: `evenkeel replay`, `evenkeel learn --compare`, `evenkeel report`. They say whether two slots
