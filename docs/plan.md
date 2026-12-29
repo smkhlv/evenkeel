@@ -1,7 +1,7 @@
 # evenkeel: the plan
 
-**Status, 2026-12-29: stages 1 to 3 are written, tested and installed on the owner's Mac, where evenkeel is told only to
-record. Nothing goes through it yet. [What is left](#4-what-is-left) needs days of records, and a word from the owner.**
+**Status, 2026-12-29: stages 1 to 3 are written and tested. evenkeel is installed on its author's Mac and told only to
+record. Nothing goes through it yet, and [what is left](#4-what-is-left) needs days of records.**
 
 evenkeel decides when heavy commands (builds, test runs) may start on one Mac shared by several coding agents. It measures
 every run, learns from it, and says why a run was slow. It is a fork of
@@ -9,7 +9,8 @@ every run, learns from it, and says why a run was slow. It is a fork of
 
 Words used below:
 
-- **Two slots**: today's queue, a script of the trial project. Two heavy commands run, the rest wait.
+- **Two slots**: today's queue on that Mac, a script of the project that evenkeel is tried on. Two heavy commands run, the
+  rest wait.
 - **Need**: the memory a run is expected to reach. **Room**: the memory macOS can hand out without swapping, as Robosled
   counts it.
 - **Linked daemon**: a process outside the command's process tree that works for it, such as Gradle's.
@@ -19,7 +20,7 @@ Words used below:
 
 ## 1. What we measured
 
-On the owner's Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29, unless another date is given.
+On that Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29.
 
 | Question | Answer | What follows |
 |---|---|---|
@@ -59,8 +60,8 @@ On the owner's Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29, unless another date is
 - [x] Linked daemons counted.
 - [x] Records with what learning needs.
 - [x] Shadow mode, for one run (`--shadow`) or the machine (`evenkeel mode shadow`).
-- [x] The trial project's slot script starts commands through `evenkeel run --shadow` when evenkeel is installed.
-      **Not in use yet.**
+- [x] The project's slot script starts its commands through `evenkeel run --shadow` when evenkeel is installed. **Not in use
+      yet.**
 
 ### Stage 2. The queue
 
@@ -93,8 +94,8 @@ On the owner's Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29, unless another date is
   program that the command had not started. All are fixed, each with a test.
 - **Two sessions of Claude Code** with the plugin, in a profile made for that.
 
-Not tried: a working day of real builds through the queue, real memory pressure, `evenkeel setup --apply` in the owner's
-own profile, Linux.
+Not tried: a working day of real builds through the queue, real memory pressure, `evenkeel setup --apply` in a profile that
+is in daily use, Linux.
 
 ### Known gaps
 
@@ -122,26 +123,24 @@ own profile, Linux.
 
 ## 4. What is left
 
-1. **Start recording.** Put the changed slot script into use, and install the plugin into the owner's
-   Claude Code. Both need the owner's word.
+1. **Start recording.** The changed slot script goes into use, and the plugin into the Claude Code of that Mac.
 2. **Collect 200 heavy runs**, 3 to 4 days at 62 a day, in `shadow`. No command may fail or change its exit status because
    of evenkeel.
 3. **Look at the records**: `evenkeel replay`, `evenkeel learn --compare`, `evenkeel report`. They say whether two slots
    are still right, and whether `guard`, `small` or a third slot wins anything. A change is recommended when it brings
    results 5 % sooner at the likely slowdown, no later at either end of the range, and keeps memory over half for no
    longer.
-4. **Switch to `decide`**, once every worktree in use has the new slot script: an older one has no evenkeel in
-   it, and the two would count their slots apart. Three working days on `decide` must be no slower for the same commands
-   than the days in shadow.
+4. **Switch to `decide`**, once no copy of the old slot script is in use: it has no evenkeel in it, and the two would count
+   their slots apart. Three working days on `decide` must be no slower for the same commands than the days in shadow.
 5. **Compare for one night.** One set of real commands at fixed commits, started at the intervals of a recorded day, three
    times each in rotating order: two slots, plain Robosled, evenkeel. We compare the mean and the slowest tenth of time to
    result, pages swapped in per minute, swap growth and failures.
 
 **evenkeel stays** if, against the better of the other two, it either cuts the mean time to result by 10 %, or is no slower
-and halves the swapping; in both cases with no failure of its own. Otherwise we go back to the better one. Publishing is
-decided after that.
+and halves the swapping; in both cases with no failure of its own. Otherwise we go back to the better one. The
+first release waits for that.
 
 ## 5. Not now
 
-Other machines, Linux (the code stays, untested), a graphical interface, publishing, following upstream releases, stopping
+Other machines, Linux (the code stays, untested), a graphical interface, packages, following upstream releases, stopping
 programs that evenkeel did not start.

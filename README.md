@@ -39,10 +39,14 @@ The command waits for its turn, runs, and exits with its own output and status. 
 
 ## Install
 
-macOS on Apple silicon. It is not published yet, so build it from a copy of this repository:
+macOS on Apple silicon. There are no releases yet, so build it from the source. That needs
+[Rust](https://rustup.rs) and takes a minute or two.
 
 ```sh
-cargo build --release
+git clone https://github.com/smkhlv/evenkeel
+cd evenkeel
+cargo build --release --locked
+mkdir -p ~/.local/bin                 # or any other folder on your PATH
 install -m 755 target/release/evenkeel ~/.local/bin/evenkeel
 evenkeel mode shadow     # to begin with: record, and let everything start at once
 evenkeel setup           # says what it would do for Claude Code and other agents

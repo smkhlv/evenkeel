@@ -1,8 +1,8 @@
 # Contributing
 
-Thanks for helping. evenkeel is not published yet, so for now a change goes to the person you have it from. For
-anything larger than a fix, talk about the design before you write the code. Security problems go through
-[SECURITY.md](SECURITY.md), never through a public issue.
+Thanks for helping. Bugs and ideas go into [issues](https://github.com/smkhlv/evenkeel/issues), changes into pull
+requests. For anything larger than a fix, open an issue about the design before you write the code. Security problems go
+through [SECURITY.md](SECURITY.md), never through a public issue.
 
 evenkeel is MIT licensed ([LICENSE](LICENSE)), and contributions are taken under the same licence. No contributor
 agreement and no sign-off line is needed.
@@ -107,6 +107,7 @@ your own settings, give Claude Code a folder of its own with `CLAUDE_CONFIG_DIR`
 evenkeel began as Robosled 1.2.0 with every name changed by a script. The same script brings later fixes over:
 
 ```sh
+git remote add upstream https://github.com/robosled/robosled.git     # once
 git fetch upstream --tags
 scripts/from-upstream.py patch v1.2.0 v1.2.1 | git apply --3way
 ```
@@ -115,8 +116,7 @@ scripts/from-upstream.py patch v1.2.0 v1.2.1 | git apply --3way
 ones. Read the result before you commit it: the queue's rules, the labels and the hook have moved on here. Say in the
 commit which upstream commits it holds.
 
-Pushing to `upstream` is switched off in the owner's copy. A fix that Robosled needs as well goes to them as a pull
-request of its own, in their names.
+A fix that Robosled needs as well goes to them as a pull request of its own, in their names.
 
 ## A change to hand over
 
@@ -129,9 +129,7 @@ same.
 
 ## Before the first release
 
-evenkeel has no releases and no build server yet. Before it is published:
+evenkeel has no releases and no build server yet. Before the first one:
 
-- give [SECURITY.md](SECURITY.md) a private address for reports;
-- go through [`docs/plan.md`](docs/plan.md), which names the owner's own projects;
-- choose where the repository lives, and add that address to `Cargo.toml` and the plugin;
+- switch on GitHub's private vulnerability reporting, which [SECURITY.md](SECURITY.md) sends people to;
 - run the tests on Linux, or say that Linux is not supported.

@@ -2,9 +2,10 @@
 
 ## Reporting a vulnerability
 
-evenkeel is not published yet and has no public address for reports. Tell the person you have it from, privately, and
-do not open a public issue. Give the version (`evenkeel version`), the system, and the smallest sequence of commands
-that shows the problem.
+Report it privately: on the repository's [Security tab](https://github.com/smkhlv/evenkeel/security), choose **Report a
+vulnerability**. If there is no such button, open an issue that says only that you have found a security problem, with
+no detail of it, and you will be told where to send the rest. Give the version (`evenkeel version`), the system, and
+the smallest sequence of commands that shows the problem.
 
 A problem that Robosled has too belongs to its authors as well: their
 [security policy](https://github.com/robosled/robosled/blob/main/SECURITY.md) says how to reach them. Whoever fixes it

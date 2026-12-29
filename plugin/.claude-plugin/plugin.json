@@ -4,5 +4,6 @@
   "description": "Puts heavy builds and test runs into evenkeel's queue, and answers what runs, how long a command takes and why one was slow",
   "author": { "name": "evenkeel contributors" },
   "license": "MIT",
+  "repository": "https://github.com/smkhlv/evenkeel",
   "keywords": ["builds", "tests", "queue", "parallel agents"]
 }
