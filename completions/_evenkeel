@@ -103,7 +103,7 @@ case $cmd in
     _values 'mode' 'shadow' 'decide'
     ;;
   setup)
-    _arguments '--apply[run the commands it prints]'
+    _arguments '--apply[write the plugin and install it]'
     ;;
   hook)
     _arguments \

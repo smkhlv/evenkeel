@@ -2,142 +2,115 @@
 
 ## Reporting a vulnerability
 
-Report it privately, by either route:
+evenkeel is not published yet and has no public address for reports. Tell the person you have it from, privately, and
+do not open a public issue. Give the version (`evenkeel version`), the system, and the smallest sequence of commands
+that shows the problem.
 
-- through GitHub: on the repository's **Security** tab, choose **Report a vulnerability**
-  (GitHub's private vulnerability reporting);
-- by e-mail to [mikhail.nezhinsky@gmail.com](mailto:mikhail.nezhinsky@gmail.com).
+A problem that Robosled has too belongs to its authors as well: their
+[security policy](https://github.com/robosled/robosled/blob/main/SECURITY.md) says how to reach them. Whoever fixes it
+here tells them before the fix is public.
 
-Please do not open a public issue for it. Include the evenkeel version (`evenkeel version`), the
-operating system and architecture, and the smallest sequence of commands that shows the problem.
+The latest version is the one that gets fixes.
 
-You will get a first answer within 7 days, in the advisory thread or by e-mail. A confirmed issue
-is fixed in a release, and an advisory is published with it, crediting you unless you ask
-otherwise.
+## What evenkeel trusts
 
-The latest 1.x release is supported.
+evenkeel is a queue by agreement, for one user on one computer. **It is not a security boundary and enforces nothing.**
 
-## Threat model
+- **A command is queued because it asked.** Nothing holds back one that does not ask, or one that uses more than
+  expected. evenkeel sets no limit on a command, and stops one only when somebody marked it as safe to run again and its
+  own `evenkeel run` started it.
+- **Every process of yours is trusted.** The state directory is yours, and each of your processes can read and write
+  it. One that means harm can stop inside the queue and block everybody, claim a place for good or damage the files. It
+  could do worse without evenkeel. evenkeel notices many kinds of damage and then
+  [gives its protection up step by step](docs/queue.md#when-evenkeel-itself-breaks), but it does not defend itself against
+  you.
+- **An agent's sandbox that may write to the state directory** reaches runs outside the sandbox: through the files there
+  it can have a run stopped that was marked as safe to stop, start a waiting one, or hold back all others. Give a sandbox
+  that access only where its processes may act on all of your runs.
+- **Never share the state directory** between users or computers. evenkeel refuses network, FUSE and VM-shared
+  filesystems.
 
-evenkeel is **cooperative admission control for one user on one host**. It is not a security
-boundary and does not enforce anything.
+## What it runs
 
-- **Cooperative.** A process is admitted because it asked. Nothing stops a process that never
-  asks, or one that uses more memory than its need: evenkeel sets no cgroup limit. Its watchdog
-  kills only a command that its own `evenkeel run` started and has not reaped, by `SIGKILL` to the
-  command's own process group.
-- **Same user, trusted.** The state directory belongs to one user, and every process of that user
-  can read and write it. Any same-user process can fill a hold with false numbers, keep a hold
-  it never releases, stop inside the admission section and block every admission (`evenkeel status`
-  names it), or corrupt the state, `watch.json` included. evenkeel detects many forms of corruption and fails open or refuses, but it
-  does not defend against a hostile process of the same user. Such a process already has the
-  user's whole account.
-- **A sandbox that can write the state directory.** An agent sandbox that is given write access to
-  the state directory lets a process inside it act on runs outside it: through the files there it
-  can stop a run's command (a stop list in `watch.json`), force-start a waiting run (`start/`) or
-  hold back every admission (`quiet/`). Each is write access of the same, trusted user, and evenkeel
-  adds no control against it: grant a sandbox that access only where its processes may act on all
-  of the user's jobs.
-- **One host, one user.** Never share the state directory across users or hosts. Locks on network
-  filesystems are not host-local, and a second user's processes are not part of the budget.
-  evenkeel refuses a state directory on a network, FUSE or VM-shared filesystem (NFS, SMB, AFP,
-  WebDAV, macFUSE, 9p, vboxsf, Ceph, AFS). Multi-user hosts are not supported.
-- **A pool sends `.env` files only where its owner allows.** A label's `env_files` names exact files, and `[pool]
-  env_files_to` the machines that may get them; both are in the configuration directory, which a cloned repository cannot
-  write. They travel over `ssh` outside git, are readable there by the user `ssh` logs in as, and so by anything that runs as that
-  user, and are deleted with the run's workspace when it ends, or after a crash at the next session there. Deleting does not
-  erase the disk, and what the command itself prints or writes elsewhere is its own. `env_files` is meant for development and test
-  values between machines of one owner with disk encryption, not for production keys: after a crash the files stay on the
-  other disk until the next session there, which may be long.
-- **A pool runs what its owner's machines send.** With `[pool]` naming other machines, a run whose
-  label's `where` or `--where auto` lets it go is sent over `ssh`, as the user `ssh` logs in as
-  there, and `evenkeel pool-serve` there runs what the session asks: the command, and the label's
-  `prepare` and the command lines in its `needs` from the sending machine's `needs.toml`. Those of
-  `needs` run on every machine asked, this one too, when it is asked: before the run is admitted,
-  outside the memory budget, and also where the run then does not go. A peer so runs what an opted-in run of the
-  owner's own machines sends, which anyone who can log in there with that key could run anyway.
-  The peer receives the repository's objects (its whole history at the first send), the working
-  tree as a commit, the command's argv, label, `needs` and `prepare`. For a
-  label without `env_files`, a tree with an `.env*` file or directory that is not committed as it is here
-  sends nothing, but for one in a directory that git ignores as a whole and one hidden with
-  `git update-index --skip-worktree` or `--assume-unchanged`, none of which is seen. With `env_files`, even an empty list, an untracked or
-  ignored `.env*` file no longer stops the run: those named go as the bullet above says, and the others stay
-  here. A snapshot leaves ignored files behind,
-  and untracked or edited secret-looking files (`.npmrc`, `.netrc`, `*.pem`, `*.key`, `id_*`, `*.p12`,
-  untracked ones in any letter case), which it names; it carries everything else, and a secret
-  once committed travels with the history. A
-  directory of another such name, `id_map/` or `certs.pem/`, travels like any other. Of the
-  environment only the variables that the label's `env` in `needs.toml` names travel, on the session's
-  stdin and into the command's environment there, never into an argument list; Evenkeel
-  prints their names alone. On this machine they pass through a file without a name in the state directory
-  while a workspace is prepared ahead, and a hash of them is in the key that the peer keeps with a workspace,
-  from which a short or guessable value can be found by trying. `ssh` gets `HOME`, `USER`, `PATH` and `SSH_AUTH_SOCK` alone, with agent and
-  port forwarding off, and the command runs in the peer's login environment. Opting in is a default, not a control: it lives in the configuration
-  directory, which a cloned repository cannot write, and an agent with a shell can run `ssh` itself.
+evenkeel starts the command you give it, as you, with your environment and without a shell of its own. Apart from that it
+starts:
 
-### State directory policy
+| Program | When |
+|---|---|
+| `/usr/bin/osascript` | To show a notification, at the third command in a row that starts outside a broken queue. The text is an argument, never part of the script |
+| `claude plugin …` | In `evenkeel setup --apply` and `evenkeel doctor`, from your `PATH` |
+| `getent` | On Linux, when the system's lookup finds no home directory, from a fixed path |
 
-The full rules are in
-[`PROTOCOL.md` section 4](PROTOCOL.md#4-state-directory-and-filesystem-policy); in short:
+It opens no network connection. `evenkeel status --docker` reads Docker's socket on this computer, only with that option.
+Looking up your home directory goes through the system, which may ask a directory service such as LDAP.
 
-- The directory is `~/Library/Application Support/evenkeel/` on macOS and `~/.local/state/evenkeel/`
-  elsewhere, where `~` comes from the password database (`getpwuid(getuid())`), never from `$HOME`
-  or `XDG_*`. When that lookup reports no entry for the uid, or finds no `/etc/passwd`, evenkeel
-  asks NSS by running `getent` from a fixed system path, never one found through `$PATH`. This
-  matters most to a static build for Linux (the release archives, linked with musl), which reads
-  `/etc/passwd` alone; a build against glibc has asked NSS already. `getent` inherits the environment deliberately: a
-  variable that changes NSS (an `LD_PRELOAD` of nss_wrapper) changes its answer as it changes
-  `getpwuid` in the user's other clients, and whoever sets it is the same, trusted user.
-  `EVENKEEL_STATE_DIR` (an absolute path) overrides it for tests and moves the configuration with
-  it. Never point `EVENKEEL_STATE_DIR` below a directory another user can write to:
-  evenkeel follows the ancestors of the state directory without checking them, so that user could
-  replace one of them.
-- Every directory evenkeel creates is mode `0700`, every file `0600`, created with `O_NOFOLLOW`.
-  `pool/`, the pool's repositories, workspaces and temporary files, is the exception: it is outside
-  the layout, its entries take the umask's modes and git's, and only the state directory's own
-  mode keeps them from other users.
-- The state directory itself has no permission bit for group or others: one that has any is a
-  state error, and `evenkeel doctor` names the `chmod go=` that closes it. This keeps another user
-  from reading the run log and the local record and from holding its locks. Only the mode bits are
-  checked. On macOS they do not show access control lists: an entry that lets another user in,
-  inherited from the parent directory for example, is not noticed there.
-- Every existing path of the layout must be of the expected type, owned by the real user id, not a
-  symlink, and not group- or world-writable; anything else is a state error. evenkeel then fails
-  open (runs the command unbudgeted and says so) or, with `--strict`, refuses. `telemetry/` is the
-  exception: a recorder that finds it wrong loses the line and no run's outcome changes, while
-  `evenkeel doctor --reset` checks it as it does `log/`, whatever the switch says. An entry inside
-  `queue/`, `holds/` or `cancel/` that fails these checks is ignored and counted, never trusted or
-  removed.
-- A process whose effective user id differs from its real one (setuid) is unsupported.
-- Descriptors on state files are close-on-exec, except the hold descriptor deliberately passed to
-  the command, which keeps the reservation alive for as long as any process holds it.
-- The run log (`log/runs.jsonl`) never records the environment, nor the command line beyond its
-  label. A label is recorded in the run log, in `status`, in the names of tickets and holds and,
-  with the local record on, in `telemetry/events.jsonl` and `samples.jsonl` (up to about 1 GiB);
-  without `--label` the automatic label copies the command's shape, as README's "Labels are
-  automatic" defines it: a program's name and up to two word-like arguments after it, never a
-  launcher's option or assignment (`deploy hunter2@proj` for
-  `evenkeel run --restart=no -- deploy hunter2`). Pass `--label` for a command whose leading
-  words may carry a secret.
-- Deleting or resetting the directory while anything is live creates a second budget;
-  `evenkeel doctor --reset` refuses unless nothing is live.
+## The hook for coding agents
 
-### Out of scope
+`evenkeel hook` reads the shell command that Claude Code is about to run and may answer with the same command and
+`evenkeel run --` in front of its heavy programs. It approves nothing and refuses nothing, so **the agent's own permission
+rules decide**, and they see the changed command.
 
-Denial of service by a same-user process (a hold that is never released, stopping inside the
-section), anything that requires write access to the user's state directory or configuration,
-and a command that uses more than its need. Reports about them are welcome as ordinary issues when evenkeel could detect or report
-the situation better.
+- **A rule that denies or asks about a command keeps the hook away from it.** Otherwise `evenkeel run --` in front would
+  take the command out of the rule. The hook reads the rules of the user, the project and the machine's administrator
+  (`settings.json`, `settings.local.json`, `managed-settings.json` with its folder, and what an organisation's server
+  sent). When one of these files cannot be read, or a device manager sets the rules, it leaves every command alone.
+- **It cannot see rules given on Claude Code's command line** (`--settings`, `--disallowedTools`). If you rely on
+  those, do not install the plugin, or put the rules into a file.
+- **Never allow `Bash(evenkeel run *)`.** `evenkeel run` starts any command, so that rule allows every command there is.
+  Allow what you mean: `Bash(evenkeel run -- ./gradlew *)`.
+- **When the hook fails, the command runs unchanged.** That costs a place in the queue and nothing else.
 
-evenkeel opens no network connection itself, and sends nothing anywhere unless a pool is
-configured and a run opts in: then it runs `ssh` to the machines `[pool]` names (above). Its
-optional local record (`[telemetry]`, off by default) stays in the state directory and holds labels, the names of the
-user's largest processes, whether or not evenkeel runs them; it reads no Docker socket. evenkeel
-connects only to unix sockets on this machine. `evenkeel status --docker` reads the Docker socket
-when the user runs it with that flag: it shows the name, image, Compose project and `io.github.shuntman`
-label of every running container to
-whoever runs it as that user, as any process of the user could read them from the socket itself.
-Looking up the user's home
-directory (`getpwuid`, or the `getent` fallback) goes through the system's name services (NSS on
-Linux, Open Directory on macOS), which may contact a directory service such as LDAP, as any
-program that looks up the user does.
+It keeps no copy of a command. A line it does not fully understand it leaves alone, since a wrong change could alter what
+the line does.
+
+## The MCP server
+
+`evenkeel mcp` talks over stdin and stdout with the agent that started it. Its four tools only read, none starts or stops
+anything, and none takes a path to read from; `estimate` takes a folder, to know the project a command belongs to. Its
+answers show labels, process names and ids of all your runs to that agent.
+
+A label is text that some command chose. An agent should read it as data: control characters are escaped, but the words
+are as they were given.
+
+## The plugin's files
+
+`evenkeel setup --apply` writes the plugin into `~/.local/share/evenkeel/claude-code` and has Claude Code install it from
+there. Claude Code reads the hook and the server from that folder at every session, so whoever can write there can
+have a program of their own started. It is yours alone to write, like `~/.claude`. `setup` refuses to write through a link.
+
+## What is written down
+
+| Where | What it holds |
+|---|---|
+| `log/runs.jsonl` | For each run its label, times, exit status, memory, CPU time and the machine's load; the words of its command and its worktree as hashes |
+| `log/words.key` | The key of those hashes. Without it nobody can try likely words against them; with both files one can |
+| `log/model.json` | What the model learned from the log: numbers, keyed by those hashes |
+| `queue/`, `holds/` and other small files | The label, process id and need of what waits and runs, while it does |
+| `telemetry/` | Only with `[telemetry] enabled = true`: more on every run and samples of the machine, with the names of its largest processes |
+| `evenkeel.spare/` beside the state directory | The label and the reason of each start outside a broken queue |
+
+**A label is written in clear.** Without `--label` it is the program's name, up to two words after it, and the name of the
+repository's folder. `deploy hunter2` becomes `deploy hunter2@app`: give `--label` to a command whose first words may be a
+secret. evenkeel writes down no command line and no environment.
+
+## State directory policy
+
+[`PROTOCOL.md` section 4](PROTOCOL.md#4-state-directory-and-filesystem-policy) has the full rules. In short:
+
+- It is `~/Library/Application Support/evenkeel/` on macOS and `~/.local/state/evenkeel/` elsewhere. `~` comes from the
+  password database, never from `$HOME`. `EVENKEEL_STATE_DIR` replaces it, for tests, and moves the configuration with
+  it. Never point it below a folder that another user can write to.
+- Folders are made with mode `0700` and files with `0600`. A state directory open to group or others is refused, and
+  `evenkeel doctor` names the `chmod` that closes it. Only the mode is looked at: on macOS an access control list that lets
+  somebody else in is not noticed.
+- Every file has to be of the expected kind, yours, no link, and writable by nobody else. Otherwise it is an error, and
+  inside the queue the entry is ignored.
+- Descriptors are closed when a program is started, except the one that the command keeps on purpose: its place in the
+  queue lasts as long as something holds it.
+- `evenkeel doctor --reset` makes the directory anew, and refuses while anything runs or waits.
+
+## Out of scope
+
+A process of the same user that blocks or misleads the queue; anything that needs write access to your state directory,
+configuration or plugin folder; a command that uses more than expected. Reports on these are welcome as ordinary issues when
+evenkeel could notice or explain the situation better.
