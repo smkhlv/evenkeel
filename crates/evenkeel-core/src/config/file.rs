@@ -25,7 +25,7 @@ pub struct Config {
     /// This machine's reserve, a whole percent of its memory (PROTOCOL.md section 7.15).
     pub reserve_pct: u8,
     /// `[memory] reserve`, in a test build only: a reserve in MiB that replaces the percent, so
-    /// that the conformance suite's rooms do not depend on the host's memory.
+    /// that the tests' rooms do not depend on the host's memory.
     #[cfg(feature = "testhooks")]
     pub test_reserve: Option<Mib>,
     /// `[queue]`: what lets a run start beside others.

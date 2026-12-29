@@ -72,7 +72,7 @@ On the owner's Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29, unless another date is
 - [x] The failure ladder ([how it works](queue.md#when-evenkeel-itself-breaks)), each step with a test that breaks it.
 - [x] One switch for the whole Mac: `evenkeel mode shadow|decide`.
 - [x] The hook, `evenkeel hook`.
-- [ ] Robosled's Go tests moved to Rust, the Go suite deleted.
+- [x] Robosled's Go tests moved to Rust, the Go suite deleted: 40 of 49 ported, nine were already covered.
 
 ### Stage 3. What the others do not have
 

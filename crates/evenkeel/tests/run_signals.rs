@@ -264,8 +264,8 @@ fn a_signal_once_the_command_is_reaped_sends_nothing() {
 }
 
 /// SIGTSTP to a run whose command has a group of its own stops that group, then the run; SIGCONT
-/// to the run continues both, and the run ends with its command's status (Go's
-/// `pipeline/Ctrl-Z and fg` without the shell and terminal). Mutations: the run stops without
+/// to the run continues both, and the run ends with its command's status; `conform_terminal` does the
+/// same with a shell at a terminal. Mutations: the run stops without
 /// relaying SIGTSTP (the command keeps ticking); the run does not relay SIGCONT (the command
 /// never ticks again); the run ignores a stop (it never stops).
 #[test]
@@ -322,9 +322,8 @@ fn a_stop_while_the_section_is_held_waits_until_it_is_left() {
 
 /// A run that waits to enter a section another holds stops on SIGTSTP while it waits, and holds
 /// nothing then: once the holder lets go, the section is free while the run stays stopped. The
-/// test holds the section; the run pauses after a busy try and is sent SIGTSTP there. Go stopped
-/// the run inside that pause; here the stop waits for the end of the try (at most 250 ms), as
-/// every try is one step. The test's lock is free once no description holds it, and a child
+/// test holds the section; the run pauses after a busy try and is sent SIGTSTP there. The stop
+/// waits for the end of the try (at most 250 ms), as every try is one step. The test's lock is free once no description holds it, and a child
 /// another test forks holds a copy until its exec: the stopped run, which can neither take nor
 /// leave the section, must find it free within the bound. Mutation: the wait ignores a stop
 /// signal (the run never stops).

@@ -272,6 +272,135 @@ fn a_process_left_behind_keeps_no_slot_and_no_lock() {
     let _ = std::process::Command::new("kill").arg(left.trim()).status();
 }
 
+/// What becomes of a run of the crowd below.
+#[derive(Clone, Copy, PartialEq)]
+enum Fate {
+    Lives,
+    /// It waits a second at most.
+    GivesUp,
+    /// It is killed this long after its start, wherever it then is.
+    Killed(Duration),
+    /// It is killed as its command starts, which goes on.
+    KilledRunning,
+}
+
+/// A crowd at two slots: some runs ask for locks, some are light, some give up and some are killed,
+/// whose commands go on. Never do more heavy commands go on than there are slots, nor two with one
+/// lock, and each run that nobody harmed runs its command once and exits 0. A command writes a line
+/// as it starts and one as it ends, so the lines are in the order of what happened. Mutations: no
+/// hold takes a slot; no lock counts as held; a killed run frees its slot although its command goes
+/// on.
+#[test]
+fn a_crowd_keeps_to_the_slots_and_the_locks() {
+    use Fate::{GivesUp, Killed, KilledRunning, Lives};
+    let s = scratch("crowd", "rule = \"slots\"\nslots = 2");
+    s.short("light");
+    let ms = Duration::from_millis;
+    // Locks, whether it is light, when it starts, how long its command runs, and its fate.
+    let crowd = [
+        ("", false, 0, 300, Lives),
+        ("phone", false, 10, 1500, KilledRunning),
+        ("", false, 20, 200, Lives),
+        ("phone", true, 60, 100, Lives),
+        ("", false, 80, 1500, KilledRunning),
+        ("stack", false, 90, 200, Killed(ms(400))),
+        ("", true, 100, 50, Lives),
+        ("phone,stack", false, 120, 200, Lives),
+        ("", false, 150, 400, GivesUp),
+        ("", false, 200, 300, Lives),
+        ("stack", false, 250, 100, GivesUp),
+        ("", false, 300, 250, Killed(ms(900))),
+        ("stack", true, 350, 150, Lives),
+        ("phone", false, 400, 100, Lives),
+        ("", false, 450, 300, Lives),
+        ("", true, 500, 50, Lives),
+        ("", false, 550, 200, Lives),
+        ("phone,stack", false, 600, 100, Lives),
+    ];
+    let lines = || std::fs::read_to_string(s.0.join("lines")).unwrap_or_default();
+    let ends: Vec<Option<i32>> = std::thread::scope(|scope| {
+        let one = |n: usize| {
+            let (locks, light, after, lasts, fate) = crowd[n];
+            std::thread::sleep(ms(after));
+            let label = if light {
+                "light".into()
+            } else {
+                format!("heavy{n}")
+            };
+            let mut cmd = s.command();
+            cmd.args(["run", "--label", &label]);
+            for lock in locks.split(',').filter(|l| !l.is_empty()) {
+                cmd.args(["--lock", lock]);
+            }
+            if fate == GivesUp {
+                cmd.args(["--timeout", "1s"]);
+            }
+            let script = "echo \"+ $0\" >> lines; sleep $1; echo \"- $0\" >> lines";
+            let lasts = ms(lasts).as_secs_f64().to_string();
+            cmd.args(["--", "/bin/sh", "-c", script, &n.to_string(), &lasts]);
+            cmd.current_dir(&s.0)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null());
+            let mut child = cmd.spawn().unwrap();
+            match fate {
+                Lives | GivesUp => {}
+                Killed(after) => std::thread::sleep(after),
+                KilledRunning => {
+                    let started = format!("+ {n}");
+                    until("the start", || lines().lines().any(|l| l == started));
+                }
+            }
+            if matches!(fate, Killed(_) | KilledRunning) {
+                let _ = child.kill();
+            }
+            child.wait().unwrap().code()
+        };
+        let all: Vec<_> = (0..crowd.len())
+            .map(|n| scope.spawn(move || one(n)))
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    until("the end of what the killed ones left", || {
+        let lines = lines();
+        let count = |sign| lines.lines().filter(|l| l.starts_with(sign)).count();
+        count('+') == count('-')
+    });
+    let lines = lines();
+    let mut on: Vec<usize> = Vec::new();
+    let mut starts = vec![0; crowd.len()];
+    for line in lines.lines() {
+        let (sign, n) = line.split_once(' ').unwrap();
+        let n: usize = n.parse().unwrap();
+        if sign == "-" {
+            on.retain(|o| *o != n);
+            continue;
+        }
+        starts[n] += 1;
+        let held = |lock: &str| on.iter().any(|o| crowd[*o].0.split(',').any(|l| l == lock));
+        let mut asked = crowd[n].0.split(',').filter(|l| !l.is_empty());
+        assert!(
+            !asked.any(held),
+            "{n} came to a lock in use, {on:?} on:\n{lines}"
+        );
+        on.push(n);
+        let heavy = on.iter().filter(|o| !crowd[**o].1).count();
+        assert!(heavy <= 2, "{on:?} at once:\n{lines}");
+    }
+    for (n, (.., fate)) in crowd.iter().enumerate() {
+        let (end, starts) = (ends[n], starts[n]);
+        let fine = match fate {
+            Lives => (end, starts) == (Some(0), 1),
+            GivesUp => (end, starts) == (Some(0), 1) || (end, starts) == (Some(75), 0),
+            Killed(_) => starts <= 1,
+            KilledRunning => starts == 1,
+        };
+        assert!(
+            fine,
+            "run {n} ended with {end:?} after {starts} starts:\n{lines}"
+        );
+    }
+}
+
 /// Once there is a model, the words of a command say whether it is light and how long it will take,
 /// where the history of its label has quick and long runs as one. The first run that ends learns from
 /// the log by itself. Mutations: no `learn` at a run's end; `light` that never asks the model; the
