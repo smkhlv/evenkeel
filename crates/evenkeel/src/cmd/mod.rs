@@ -4,6 +4,7 @@ pub mod memory;
 pub mod mode;
 pub mod move_;
 pub mod quiet;
+pub mod replay;
 pub mod report;
 pub mod run;
 pub mod setup;

@@ -193,7 +193,7 @@ fn secs(s: f64) -> String {
 }
 
 /// The rows, each column but the last padded to its widest cell and two spaces.
-fn table(rows: &[Vec<String>]) -> String {
+pub fn table(rows: &[Vec<String>]) -> String {
     let mut b = String::new();
     for row in rows {
         for (c, cell) in row.iter().enumerate() {

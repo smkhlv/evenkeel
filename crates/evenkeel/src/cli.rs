@@ -34,6 +34,8 @@ pub enum Command {
     Setup(bool),
     Stats(StatsOpts),
     Report(ReportOpts),
+    /// `--json` given.
+    Replay(bool),
     Version,
     /// Help on stdout: a command's usage, or with `None` the list of commands.
     Help(Option<&'static str>),
@@ -184,6 +186,7 @@ commands:
   doctor   check the state directory and the configuration
   stats    show what each label's recent runs used
   report   summarize the runs, waits and memory stops of the last days
+  replay   show what other rules of the queue would have made of the recorded runs
   version  print the version and the protocol formats implemented";
 
 pub const RUN_USAGE: &str =
@@ -318,6 +321,13 @@ const REPORT_USAGE: &str = "usage: evenkeel report [--days N] [--json]
 Summarizes the run log's last N days (default 7): runs, waits, memory stops and
 the heaviest labels. It does not measure what the runs would have done without
 evenkeel.";
+
+const REPLAY_USAGE: &str = "usage: evenkeel replay [--json]
+
+Plays the recorded runs again under other rules of the queue: one, two and three
+slots, the options guard and small, and the memory rule. For each it shows how
+long the result of a long run took and how long a short run waited. How much runs
+slow each other comes from the records too. It changes nothing.";
 
 const VERSION_USAGE: &str = "usage: evenkeel version
 
@@ -479,6 +489,11 @@ fn command(a: &mut Args) -> Result<Command, Stop> {
             let days = a.convert(&g, "days", days, "want 1 to 36500")?;
             let (days, json) = (days.unwrap_or(7), g.flag("json"));
             Command::Report(ReportOpts { days, json })
+        }
+        "replay" => {
+            let g = a.given(REPLAY_USAGE, "json", false)?;
+            a.none(&g, "replay: unexpected arguments")?;
+            Command::Replay(g.flag("json"))
         }
         "version" => {
             let g = a.given(VERSION_USAGE, "", false)?;
@@ -803,6 +818,7 @@ pub mod tests {
             C::Setup(apply) => format!("setup apply={apply}"),
             C::Stats(o) => format!("{o:?}"),
             C::Report(o) => format!("{o:?}"),
+            C::Replay(json) => format!("replay json={json}"),
             C::Version => "version".to_owned(),
             C::Help(h) => format!("help {:?}", h.and_then(|h| h.split(['\n', '[']).next())),
         };
@@ -860,6 +876,8 @@ pub mod tests {
         stats --fit => StatsOpts { label: None, json: false, fit: true }
         report => ReportOpts { days: 7, json: false }
         report --days=30 --json => ReportOpts { days: 30, json: true }
+        replay => replay json=false
+        replay --json => replay json=true
         version => version
         --version => version
         help => help None

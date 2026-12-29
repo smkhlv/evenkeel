@@ -20,6 +20,7 @@ commands=(
   'doctor:check the state directory and the configuration'
   'stats:show what the recent runs of each label used'
   'report:summarize the runs, waits and memory stops of the last days'
+  'replay:show what other rules of the queue would have made of the recorded runs'
   'version:print the version and the protocol formats implemented'
 )
 
@@ -94,6 +95,10 @@ case $cmd in
   report)
     _arguments \
       '--days=[the last N days, 7 by default]:days:' \
+      '--json[print JSON]'
+    ;;
+  replay)
+    _arguments \
       '--json[print JSON]'
     ;;
 esac

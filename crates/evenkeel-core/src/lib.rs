@@ -12,6 +12,7 @@ pub mod errors;
 pub mod hooks;
 pub mod memsample;
 pub mod needs;
+pub mod replay;
 pub mod runstats;
 pub mod spare;
 pub mod spec;

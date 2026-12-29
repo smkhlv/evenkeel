@@ -36,6 +36,18 @@ pub struct LabelStats {
     pub window: Vec<RunRecord>,
 }
 
+impl LabelStats {
+    /// Takes in a run of the label that ended after those it has.
+    pub fn push(&mut self, r: &RunRecord) {
+        if counted(r) {
+            self.runs += 1;
+            self.window.push(r.clone());
+            let over = self.window.len().saturating_sub(WINDOW_RUNS);
+            self.window.drain(..over);
+        }
+    }
+}
+
 /// Whether `r` says what its label needs.
 fn counted(r: &RunRecord) -> bool {
     !r.label.as_bytes().is_empty() && r.fail_open.is_empty() && r.stops == 0
@@ -182,6 +194,15 @@ fn sorted(v: impl Iterator<Item = f64>) -> Vec<f64> {
 fn p90<T: Copy>(sorted: &[T]) -> Option<T> {
     let last = sorted.len().checked_sub(1)?;
     sorted.get(last.min(sorted.len() * 9 / 10)).copied()
+}
+
+/// The median of `v`, and its 90th percentile, as the figures above take them.
+pub fn median_of(v: impl Iterator<Item = f64>) -> Option<f64> {
+    median(&sorted(v))
+}
+
+pub fn p90_of(v: impl Iterator<Item = f64>) -> Option<f64> {
+    p90(&sorted(v))
 }
 
 /// The median of `sorted`: the mean of its two middle elements.

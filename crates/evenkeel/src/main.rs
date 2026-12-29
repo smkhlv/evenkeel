@@ -54,6 +54,7 @@ fn dispatch(command: Command, io: &mut Io) -> ExitStatus {
         Command::Setup(apply) => cmd::setup::run(apply, io),
         Command::Stats(opts) => cmd::stats::run(&opts, io),
         Command::Report(opts) => cmd::report::run(&opts, io),
+        Command::Replay(json) => cmd::replay::run(json, io),
     }
 }
 
