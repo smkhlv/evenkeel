@@ -1472,6 +1472,11 @@ is passed on.
 > **Implementation note.** The CLI closes the named descriptor only when it is a regular file at
 > fd 3 or above.
 
+> **Implementation note.** The CLI starts a command that a stop round may kill in a process group of
+> its own. Any other command stays in the group of whoever started the run, so that a kill of that
+> group ends it as it would without evenkeel; a signal that reaches the run is passed on to the command,
+> which may so get one twice.
+
 On Linux a run SHOULD raise its own `oom_score_adj` to 500, never lowering a higher one, before it
 starts the command, which inherits it, so that the kernel's out-of-memory kill takes a evenkeel
 job rather than the desktop (systemd-oomd does not read the score: it picks a cgroup by its memory

@@ -10,7 +10,7 @@ use std::time::Duration;
 use evenkeel_sys::event::{Event, EventLoop};
 use evenkeel_sys::spawn::{Child, Exit, Group, Search, SpawnError, SpawnSpec};
 
-use super::signals;
+use super::signals::{self, Place};
 use crate::exit::ExitStatus;
 use crate::text::escaped;
 
@@ -27,9 +27,13 @@ pub struct Launch<'a> {
     /// The inherited descriptor 3 the run kept: a pass-through's parent hold, or one that is not
     /// a regular file. The command gets it when the run has no hold of its own to give.
     pub kept: Option<BorrowedFd<'a>>,
-    /// Whether the command stays in the run's process group whatever its stdin: a
-    /// pass-through's, so that a stop round's kill of its parent's command's group reaches it.
-    pub same_group: bool,
+    /// The run passes through: its command stays in the run's process group whatever its stdin, so
+    /// that a stop round's kill of its parent's command's group reaches it.
+    pub passes: bool,
+    /// A stop round may kill the command, which then leads a process group of its own. A command
+    /// nothing may stop stays in the group of whoever started the run, whose kill of the group so
+    /// ends it as it would without evenkeel.
+    pub stoppable: bool,
     /// The loop the run waits in, for its grant and then for its command.
     pub events: EventLoop,
     /// The file of `EVENKEEL_STARTED`, made just before the command starts.
@@ -47,9 +51,8 @@ pub struct NotStarted {
     pub notice: String,
 }
 
-/// Starts the command of `launch` with the environment `env` and `at3` at its descriptor 3, in a
-/// process group of its own unless `terminal`: stdin is the terminal whose foreground group is
-/// the run's, or the run passes through.
+/// Starts the command of `launch` with the environment `env` and `at3` at its descriptor 3, at
+/// `place`: in a process group of its own or in the run's.
 /// Every other descriptor the run inherited without close-on-exec is the command's too; the run's
 /// own are all close-on-exec. A program named without a slash is looked up in the run's `PATH`,
 /// and one found only through a relative entry is not run.
@@ -57,7 +60,7 @@ pub fn start(
     launch: &Launch<'_>,
     env: &[(OsString, OsString)],
     at3: Option<BorrowedFd<'_>>,
-    terminal: bool,
+    place: Place,
 ) -> Result<Child, NotStarted> {
     let Some((program, args)) = launch.argv.split_first() else {
         let notice = "evenkeel: cannot run the command: there is none".to_owned();
@@ -77,9 +80,9 @@ pub fn start(
         raise_oom_score();
     }
     let pass: Vec<(i32, BorrowedFd<'_>)> = at3.into_iter().map(|fd| (3, fd)).collect();
-    let group = match terminal {
-        true => Group::Callers,
-        false => Group::Own,
+    let group = match place {
+        Place::Apart => Group::Own,
+        Place::Foreground | Place::Beside => Group::Callers,
     };
     let spec = SpawnSpec {
         program,
@@ -123,13 +126,13 @@ fn not_started(program: &OsStr, e: SpawnError) -> NotStarted {
 }
 
 /// Waits in `events` for `child` to end, and returns its exit code, or 128 and the signal that
-/// ended it. A signal the run receives meanwhile is relayed to the command, or stops the run, in
-/// terminal mode when `terminal`, and each period of the run's timer goes to `tick`. Where the
+/// ended it. A signal the run receives meanwhile is relayed to the command at `place`, or stops the
+/// run, and each period of the run's timer goes to `tick`. Where the
 /// loop cannot report the command's end, the run looks for it every 100 ms.
 pub fn supervise(
     child: &Child,
     events: &mut EventLoop,
-    terminal: bool,
+    place: Place,
     tick: &mut dyn FnMut(&Child),
 ) -> ExitStatus {
     let mut watched = events.watch_child(child.pid()).is_ok();
@@ -142,7 +145,7 @@ pub fn supervise(
             Err(_) => return ExitStatus::Internal,
         }
         match events.wait((!watched).then_some(POLL)) {
-            Ok(Some(Event::Signal(sig))) => signals::while_running(child, sig, terminal),
+            Ok(Some(Event::Signal(sig))) => signals::while_running(child, sig, place),
             Ok(Some(Event::Timer)) => tick(child),
             // The exit is reported once; a reap that does not find it yet looks again.
             Ok(Some(Event::ChildExited)) => watched = false,

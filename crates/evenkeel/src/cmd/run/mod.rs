@@ -43,6 +43,7 @@ use child::{Launch, STARTED};
 use failopen::Outside;
 use record::{Ended, Of, Record};
 use request::{Asked, NeedSource};
+use signals::Place;
 use tick::{Attempt, Emit, Tick};
 
 /// The period of a granted run's timer: its command's tree is listed every second.
@@ -80,7 +81,8 @@ pub fn run(opts: &RunOpts, io: &mut Io) -> ExitStatus {
         argv: &opts.argv,
         oom: !asked.no_restart && opts.restart != Some(false),
         kept: at3.as_ref().map(AsFd::as_fd),
-        same_group: matches!(nested, Nested::PassThrough { .. }),
+        passes: matches!(nested, Nested::PassThrough { .. }),
+        stoppable: asked.stoppable,
         events,
         started,
     };
@@ -107,6 +109,7 @@ fn own(
     };
     if opts.shadow || engine.config().is_ok_and(|c| c.shadow) {
         let opts = in_shadow(opts);
+        launch.stoppable = false;
         return restart::queued(io, launch, &engine, (asked, miss), &opts, env);
     }
     if let Some(Err(s)) = request::over(req, &engine).map(|l| io.err(&l)) {
@@ -172,7 +175,7 @@ pub(super) fn run_granted(
         need: grant.need,
         argv: &opts.argv,
         pinned: matches!(asked.source, NeedSource::Flag | NeedSource::Pin),
-        stoppable: asked.stoppable && !opts.shadow,
+        stoppable: launch.stoppable,
         stops: u64::try_from(stops).unwrap_or(u64::MAX),
         stats: &asked.stats,
         emit,
@@ -237,16 +240,20 @@ pub(super) fn start_ticking(
     if let Some(sig) = signals::pending(&mut launch.events) {
         return ended(ExitStatus::ChildSignal(sig));
     }
-    let terminal = launch.same_group || stdin_is_foreground_terminal();
+    let place = match launch.passes || stdin_is_foreground_terminal() {
+        true => Place::Foreground,
+        false if launch.stoppable => Place::Apart,
+        false => Place::Beside,
+    };
     // The kernel's clock, unshifted: the tree is found by the start time the kernel lists.
     let (started, at) = (WallNs(evenkeel_sys::host::wall_ns()), RealClock.now().mono);
-    let child = match child::start(launch, env, hold.or(launch.kept), terminal) {
+    let child = match child::start(launch, env, hold.or(launch.kept), place) {
         Ok(child) => child,
         Err(e) => {
             return ended(io.err(&e.notice).map_or_else(|s| s, |()| e.status));
         }
     };
-    let mut tick = attempt.and_then(|a| Tick::start(a, &child, started, terminal));
+    let mut tick = attempt.and_then(|a| Tick::start(a, &child, started, place));
     let mut live = live.map(|emit| (emit, Sampler::new()));
     let every = if live.is_some() {
         LIVE_EVERY
@@ -260,7 +267,7 @@ pub(super) fn start_ticking(
         Some((emit, sampler)) => live_line(emit, sampler, c, started),
         None => second(&mut tick, c, io),
     };
-    let status = child::supervise(&child, &mut launch.events, terminal, on_timer);
+    let status = child::supervise(&child, &mut launch.events, place, on_timer);
     // A restart's wait steps when its ticket is due, not on the attempt's timer.
     let _ = launch.events.disarm_timer();
     let usage = child.try_reap().ok().flatten().map(|(_, u)| u);

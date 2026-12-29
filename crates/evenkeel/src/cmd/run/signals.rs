@@ -15,6 +15,21 @@ pub const HANDLED: [i32; 4] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM];
 /// The stop signals the run emulates: SIGTSTP, SIGTTIN and SIGTTOU.
 const STOPS: [i32; 3] = [SIGTSTP, SIGTTIN, SIGTTOU];
 
+/// Where a run's command stands towards the run's process group, which decides what a signal the run
+/// receives has still to reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// In a group of its own, which a stop round may kill: no signal reaches it but by the run.
+    Apart,
+    /// In the run's group, the terminal's foreground one or that of a pass-through's parent, which
+    /// signal the whole group themselves.
+    Foreground,
+    /// In the run's group, which no terminal signals: whoever kills the group kills the command too,
+    /// and a signal to the run alone has to be passed on. The run cannot tell which it was, so the
+    /// command may get one twice.
+    Beside,
+}
+
 /// Every signal the run's loop watches from its start: [`HANDLED`], [`STOPS`] and SIGCONT, but
 /// none the run inherited as ignored, which stays ignored for it and its command.
 pub fn watched() -> Vec<i32> {
@@ -40,32 +55,30 @@ pub fn between_steps(sig: i32) -> bool {
 /// What a run does with `sig` while its command runs: SIGTSTP is relayed to the command's group
 /// and then stops the run, so that a shell sees its whole job stopped; SIGTTIN and SIGTTOU stop
 /// the run alone; SIGCONT and the [`HANDLED`] signals are relayed.
-pub fn while_running(child: &Child, sig: i32, terminal: bool) {
+pub fn while_running(child: &Child, sig: i32, place: Place) {
     if !STOPS.contains(&sig) || sig == SIGTSTP {
-        relay(child, sig, terminal);
+        relay(child, sig, place);
     }
     if STOPS.contains(&sig) {
         let _ = stop_self();
     }
 }
 
-/// Relays `sig`, which the run received while its command runs, to `child`, and says whether it
-/// went out. In terminal mode the command shares the run's group, the terminal's foreground one:
-/// SIGINT and SIGQUIT from the terminal reached the command already, and one sent to the run
-/// alone cannot be told apart, so both are dropped; SIGTERM and SIGHUP go to the command's pid.
-/// A pass-through's command shares the run's group in the same way, which is its caller's to
-/// signal.
-/// Otherwise each goes to the command's own group, or to the command alone once that group is
-/// gone. The run's own group is never signalled.
+/// Relays `sig`, which the run received while its command runs, to `child` at its `place`, and says
+/// whether it went out. In the foreground SIGINT and SIGQUIT from the terminal reached the command
+/// already, and one sent to the run alone cannot be told apart, so both are dropped; SIGTERM and
+/// SIGHUP go to the command's pid. A pass-through's command is its caller's to signal in the same
+/// way. Beside the run each goes to the command's pid. Apart each goes to the command's own group,
+/// or to the command alone once that group is gone. The run's own group is never signalled.
 ///
 /// It stops a relayed signal from reaching a process that took the command's pid after the
 /// command was reaped; its anchor is the handle's reap lock, which no reap passes while a signal
 /// goes out, and after which the handle sends nothing.
-pub fn relay(child: &Child, sig: i32, terminal: bool) -> bool {
-    let sent = match terminal {
-        true if sig == SIGTERM || sig == SIGHUP => child.signal(sig),
-        true => return false,
-        false => child.signal_group(sig).or_else(|_| child.signal(sig)),
+pub fn relay(child: &Child, sig: i32, place: Place) -> bool {
+    let sent = match place {
+        Place::Foreground if sig != SIGTERM && sig != SIGHUP => return false,
+        Place::Foreground | Place::Beside => child.signal(sig),
+        Place::Apart => child.signal_group(sig).or_else(|_| child.signal(sig)),
     };
     sent.unwrap_or(false)
 }
@@ -192,34 +205,40 @@ mod tests {
 
     /// The table of a signal sent to the run's pid while its command, a shell, runs a grandchild
     /// in the foreground. With the command in a group of its own, each of the four reaches the
-    /// whole group: the shell and the grandchild die. In terminal mode the command shares the
-    /// run's group: SIGINT and SIGQUIT are dropped, and SIGTERM and SIGHUP reach the command's
-    /// pid only, so the grandchild lives on. Mutations: relay to the pid alone in a group of its
-    /// own (the grandchild of each `Own` row lives); relay SIGINT in terminal mode (the `Callers`
-    /// SIGINT row's shell dies).
+    /// whole group: the shell and the grandchild die. In the terminal's foreground SIGINT and
+    /// SIGQUIT are dropped, and SIGTERM and SIGHUP reach the command's pid only, so the grandchild
+    /// lives on; beside the run without a terminal SIGINT goes to the pid too. Mutations: relay to
+    /// the pid alone in a group of its own (the grandchild of each `Apart` row lives); relay
+    /// SIGINT in the foreground, or drop it beside the run (its row says whether it was sent).
     #[test]
     fn a_relayed_signal_reaches_the_command_or_its_group() {
         let dir = Scratch::new("table");
         let script = "ulimit -c 0; echo $$ > \"$0\"; \
                       sh -c 'echo $$ > \"$0\"; exec sleep 2' \"$1\"; :";
         let rows = [
-            (Group::Own, SIGINT, true, (false, false)),
-            (Group::Own, SIGQUIT, true, (false, false)),
-            (Group::Own, SIGTERM, true, (false, false)),
-            (Group::Own, SIGHUP, true, (false, false)),
-            (Group::Callers, SIGINT, false, (true, true)),
-            (Group::Callers, SIGQUIT, false, (true, true)),
-            (Group::Callers, SIGTERM, true, (false, true)),
-            (Group::Callers, SIGHUP, true, (false, true)),
+            (Place::Apart, SIGINT, true, (false, false)),
+            (Place::Apart, SIGQUIT, true, (false, false)),
+            (Place::Apart, SIGTERM, true, (false, false)),
+            (Place::Apart, SIGHUP, true, (false, false)),
+            (Place::Foreground, SIGINT, false, (true, true)),
+            (Place::Foreground, SIGQUIT, false, (true, true)),
+            (Place::Foreground, SIGTERM, true, (false, true)),
+            (Place::Foreground, SIGHUP, true, (false, true)),
+            // The shell takes it, and goes on because the grandchild it waits for was not ended.
+            (Place::Beside, SIGINT, true, (true, true)),
+            (Place::Beside, SIGTERM, true, (false, true)),
         ];
-        for (n, (group, sig, sent, (sh_lives, gc_lives))) in rows.into_iter().enumerate() {
-            let terminal = group == Group::Callers;
+        for (n, (place, sig, sent, (sh_lives, gc_lives))) in rows.into_iter().enumerate() {
+            let group = match place {
+                Place::Apart => Group::Own,
+                Place::Foreground | Place::Beside => Group::Callers,
+            };
             let (sh_file, gc_file) = (dir.path(&format!("sh{n}")), dir.path(&format!("gc{n}")));
             let child = shell(group, script, &[&sh_file, &gc_file]);
             let (sh, gc) = (pid_in(&sh_file), pid_in(&gc_file));
             assert_eq!(sh, child.pid());
-            let row = format!("row {n}: signal {sig}, terminal {terminal}");
-            assert_eq!(relay(&child, sig, terminal), sent, "{row}: sent");
+            let row = format!("row {n}: signal {sig}, {place:?}");
+            assert_eq!(relay(&child, sig, place), sent, "{row}: sent");
             std::thread::sleep(Duration::from_millis(300));
             if !sh_lives {
                 assert_eq!(reaped(&child), Exit::Signal(sig), "{row}: the shell");
@@ -246,7 +265,10 @@ mod tests {
         let left = pid_in(&left);
         assert_eq!(reaped(&child), Exit::Code(0));
         for sig in HANDLED {
-            assert!(!relay(&child, sig, false), "signal {sig} was relayed");
+            assert!(
+                !relay(&child, sig, Place::Apart),
+                "signal {sig} was relayed"
+            );
         }
         std::thread::sleep(Duration::from_millis(300));
         assert!(alive(left), "the process left in the command's group died");

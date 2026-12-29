@@ -36,6 +36,7 @@ use evenkeel_sys::spawn::Child;
 
 use super::peak::Peak;
 use super::request::container_program;
+use super::signals::Place;
 use super::watchdog::{Seen, Stopped, Watch};
 use crate::exit::Io;
 use crate::support::{RealClock, command_text};
@@ -119,27 +120,21 @@ pub struct Shared<'a> {
 }
 
 impl<'a> Tick<'a> {
-    /// The tick of the attempt `a`, whose command `child` started at `started`, in the caller's
-    /// group when `terminal`, once it has written what holds for the attempt into the hold, before
-    /// the first tick: `victim`, `normal_share`, `learned`, `typical_cpu_s` and `container`.
+    /// The tick of the attempt `a`, whose command `child` started at `started` and `place`, once it
+    /// has written what holds for the attempt into the hold, before the first tick: `victim`, `normal_share`, `learned`, `typical_cpu_s` and `container`.
     /// `None` when the hold's body cannot be read back: the run then ticks nothing.
     ///
-    /// An attempt in the caller's group is never stoppable. This stops no one: no adversary is
-    /// involved, so it is a correctness rule, not a control. That group holds the run itself and
-    /// the caller's shell job, and the run never signals it as a group, so a stop round that
+    /// An attempt whose command is not apart, in a group of its own, is never stoppable. This stops no one: no adversary is
+    /// involved, so it is a correctness rule, not a control. The caller's group holds the run itself
+    /// and the caller's shell job, and the run never signals it as a group, so a stop round that
     /// listed such a hold would get a refused kill, and the listing it leaves would hold back
     /// every later round.
-    pub fn start(
-        mut a: Attempt<'a>,
-        child: &Child,
-        started: WallNs,
-        terminal: bool,
-    ) -> Option<Self> {
+    pub fn start(mut a: Attempt<'a>, child: &Child, started: WallNs, place: Place) -> Option<Self> {
         let root = ProcRoot {
             pid: Pid::new(i64::from(child.pid()))?,
             start: started,
         };
-        a.stoppable &= !terminal;
+        a.stoppable &= place == Place::Apart;
         let program = a.argv.first().map(|p| p.as_encoded_bytes());
         let mut buf = vec![0; MAX_BODY_BYTES];
         let file = File::from(a.hold.as_fd().try_clone_to_owned().ok()?);

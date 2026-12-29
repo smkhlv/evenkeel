@@ -393,6 +393,54 @@ fn a_pass_through_command_stays_in_the_group_it_inherited() {
     });
 }
 
+/// A command nothing may stop stays in the group of whoever started the run: a SIGKILL to that group,
+/// as a harness sends that gives up on a command, ends the command with the run, and a SIGINT to the
+/// run alone still reaches it. A stoppable command leads a group of its own, where the kill of the
+/// caller's does not reach. Mutations: start every command in a group of its own (the first row's
+/// lives on); drop a SIGINT beside the run (its command is not interrupted).
+#[test]
+fn a_command_nothing_may_stop_ends_with_its_callers_group() {
+    let dir = Scratch::new("beside");
+    let start = |n: usize, flags: &[&str], script: &str| {
+        let pid = dir.path(&format!("pid{n}"));
+        let run = ["run", "--mem", "1M", "--label", "beside"];
+        let command = ["--", "/bin/sh", "-c", script];
+        let argv = run.iter().chain(flags).chain(&command).map(OsString::from);
+        let argv: Vec<OsString> = argv.chain([pid.clone().into_os_string()]).collect();
+        let null = File::options().read(true).write(true).open("/dev/null");
+        let null = null.unwrap();
+        let pass = [(0, null.as_fd()), (1, null.as_fd()), (2, null.as_fd())];
+        let spec = SpawnSpec {
+            program: OsStr::new(BIN),
+            args: &argv,
+            env: &dir.env(),
+            pass: &pass,
+            group: Group::Own,
+            close_others: true,
+            search: Search::NoRelativeEntries,
+        };
+        let run = Killed(Child::spawn(&spec).unwrap());
+        (run, Sleeper(pid_in(&pid)))
+    };
+    let sleep = "echo $$ > \"$0\"; exec sleep 20";
+    for (n, (flags, lives)) in [(&[][..], false), (&["--restart=yes"], true)]
+        .into_iter()
+        .enumerate()
+    {
+        let (run, cmd) = start(n, flags, sleep);
+        assert!(run.signal_group(9).unwrap(), "the run had ended");
+        until("the run's end", || run.try_reap().unwrap().is_some());
+        match lives {
+            true => assert!(alive(cmd.0), "{flags:?}"),
+            false => until("the command's end", || !alive(cmd.0)),
+        }
+    }
+    let trap = "trap 'exit 7' INT; echo $$ > \"$0\"; while :; do sleep 0.05; done";
+    let (run, _cmd) = start(2, &[], trap);
+    assert!(run.signal(2).unwrap(), "the run had ended");
+    assert_eq!(run.code(), 7);
+}
+
 /// A command the test's run started, killed by its pid when the test lets go of it.
 struct Sleeper(i32);
 
