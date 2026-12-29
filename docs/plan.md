@@ -113,6 +113,7 @@ Not tried: a working day of real builds through the queue, real memory pressure,
   short ones.
 - Nothing warns of a disk that is almost full. On the day this was written build folders filled it once, and no command
   could start.
+- Three tests in `run_wait.rs` count seconds and can fail at a load of several hundred. Alone they pass, also then.
 - `evenkeel setup --apply` calls the `claude` on the `PATH`. One older than the desktop app's rewrites the list of installed
   plugins and drops a field that the app had written there (`entryDeclarations`, 2.1.322 against 2.1.358). The plugins
   still load, and the app puts most of the fields back.

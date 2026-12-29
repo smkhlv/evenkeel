@@ -69,6 +69,9 @@ In shadow evenkeel measures every run and writes down what the queue would have 
 how to begin: a few days of records say whether the rule suits the machine. The switch holds for every agent and
 project on it, and takes effect with the next command.
 
+A script with a queue of its own says how long a command has waited there: `evenkeel run --queued 90s -- make`. That
+wait counts in `runs`, `stats` and `report`, so the days before and after the switch can be compared.
+
 ## How it learns
 
 Every run leaves a line in a log: how long it waited and ran, its memory and CPU time, what else went on. From the

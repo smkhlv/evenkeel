@@ -48,7 +48,7 @@ fn run_in(paths: &Paths, opts: &RunsOpts, now: WallNs, io: &mut Io) -> ExitStatu
     let shown = latest.into_iter().map(|r| Shown {
         time_ns: r.time_ns.0,
         label: label_text(r.label.as_bytes()),
-        waited_s: r.waited_s,
+        waited_s: r.waited_in_all_s(),
         ran_s: r.ran_s,
         exit: r.exit,
         peak_mib: r.mem_peak_kib.map(|k| k.0.div_ceil(1024)),
@@ -90,6 +90,7 @@ struct Shown {
     /// When it was asked for.
     time_ns: i64,
     label: String,
+    /// Here and in the queue it came from.
     waited_s: f64,
     ran_s: f64,
     exit: i32,
@@ -145,7 +146,8 @@ mod tests {
     use crate::exit::tests::captured;
 
     /// The latest runs come newest first by their end, those of one label alone when one is given,
-    /// and a slow one says why. Mutations: sort by the start; drop the label's filter.
+    /// and a slow one says why. The wait in the queue a run came from is part of its wait and moves
+    /// nothing else. Mutations: sort by the start; drop the label's filter; leave the other queue out.
     #[test]
     fn the_latest_runs_and_why_they_were_slow() {
         let s = Scratch::new(None);
@@ -161,7 +163,7 @@ mod tests {
             line(2, "gate", 60, 0),
             line(4, "gate", 60, 0),
             line(6, "gate", 600, 1),
-            line(7, "lint", 10, 0),
+            line(7, "lint", 10, 0).replace("}", r#","queued_s":175}"#),
         ];
         s.write("log/runs.jsonl", (log.join("\n") + "\n").as_bytes());
         let said = |label: Option<&str>, last, json| {
@@ -178,7 +180,7 @@ gate  ran 10m00s, waited 5s, exit 1, peak 2 GiB, ended 3m55s ago
   slow: it took 10m00s, usually 1m00s (the middle of 3 runs like it); nothing recorded explains it: \
 it used no more CPU time than usual, so it waited for something else, such as the disk, the network \
 or another program's lock
-lint  ran 10s, waited 5s, exit 0, peak 2 GiB, ended 12m45s ago
+lint  ran 10s, waited 3m00s, exit 0, peak 2 GiB, ended 12m45s ago
 ";
         assert_eq!(said(None, 2, false), want);
         assert!(said(Some("lint"), 9, false).starts_with("the latest 1 run, 0 slow\nlint"));

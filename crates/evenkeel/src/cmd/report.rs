@@ -19,7 +19,7 @@ use crate::text::{count, duration_text, label_text, plural, utc};
 
 /// The version of the `report --json` document.
 const REPORT_SCHEMA: u32 = 1;
-/// An attempt waited when its `waited_s` is at least this.
+/// An attempt waited when it did so for at least this, here and in the queue it came from.
 const WAITED_FROM_S: f64 = 1.0;
 /// The labels the text lists; `--json` lists all.
 const HEAVIEST_SHOWN: usize = 5;
@@ -196,8 +196,9 @@ pub fn build(all: &[RunRecord], skipped: usize, now: i64, days: u32) -> Report {
         rep.runs += usize::from(is_run);
         // Never stopped: a run outside the budget ticks nothing.
         rep.fail_open_runs += usize::from(!r.fail_open.is_empty());
-        if r.waited_s >= WAITED_FROM_S {
-            waited.push(r.waited_s);
+        let wait = r.waited_in_all_s();
+        if wait >= WAITED_FROM_S {
+            waited.push(wait);
         }
         if r.stops > 0 {
             rep.stops.stopped_attempts += 1;
@@ -215,7 +216,7 @@ pub fn build(all: &[RunRecord], skipped: usize, now: i64, days: u32) -> Report {
             container: false,
         });
         (h.attempts, h.runs) = (h.attempts + 1, h.runs + usize::from(is_run));
-        (h.ran_s, h.waited_s) = (h.ran_s + r.ran_s, h.waited_s + r.waited_s);
+        (h.ran_s, h.waited_s) = (h.ran_s + r.ran_s, h.waited_s + wait);
         h.container |= r.container;
         h.peak = h.peak.max(r.mem_peak_kib.map(|k| Mib(k.0.div_ceil(1024))));
     }
@@ -451,6 +452,18 @@ pub mod tests {
         };
         assert_eq!(build(&runs, skipped, NOW, 1), empty(1, 6));
         assert_eq!(build(&[], 0, NOW, 7), empty(7, 0));
+    }
+
+    /// The wait in the queue a request came from counts like the wait here, for the machine and for
+    /// the label. Mutations: leave it out of either.
+    #[test]
+    fn the_wait_in_another_queue_counts() {
+        let mut r = rec(NOW - 1_000_000_000, "gate");
+        (r.waited_s, r.ctx.queued_s) = (0.5, Some(176.5));
+        let rep = build(&[r, rec(NOW - 1, "gate")], 0, NOW, 7);
+        let w = &rep.waits;
+        assert_eq!((w.attempts, w.longest_s, w.over_2_min), (1, 177.0, 1));
+        assert_eq!(rep.heaviest[0].waited_s, 177.0);
     }
 
     /// A label with container work in the window says so, and only says so: its figures are

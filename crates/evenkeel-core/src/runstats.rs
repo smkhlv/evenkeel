@@ -124,7 +124,8 @@ pub fn peak_of(stats: &LabelStats) -> Option<Kib> {
 
 /// The seconds the window's runs waited, summed.
 pub fn waited_s(stats: &LabelStats) -> f64 {
-    stats.window.iter().fold(0.0, |a, r| a + r.waited_s) // an empty sum is -0
+    let waited = stats.window.iter().map(RunRecord::waited_in_all_s);
+    waited.fold(0.0, |a, w| a + w) // an empty sum is -0
 }
 
 /// Whether a run of the label may let its reservation follow what it uses: no counted run of its
@@ -492,16 +493,19 @@ mod tests {
     }
 
     /// Unlabelled, fail-open and stopped runs say nothing about what a label needs; waiting is
-    /// summed over the window, from +0. Mutations: count fail-open runs; count a run with stops;
-    /// take the last run's waited_s instead of the sum; sum from -0 (`Iterator::sum`).
+    /// summed over the window, from +0, with the wait in the queue a request came from. Mutations:
+    /// count fail-open runs; count a run with stops; take the last run's waited_s instead of the sum;
+    /// sum from -0 (`Iterator::sum`); leave the other queue out.
     #[test]
     fn uncounted_runs_and_the_wait() {
         let timeout = at(4, |r| r.fail_open = "timeout".into());
         assert_eq!(summarize(&[run("", 1), timeout]), vec![]);
         let s = of(&label("x"), &[run("x", 1), at(2, |r| r.stops = 1)]);
         assert_eq!((s.runs, s.window), (1, vec![run("x", 1)]));
-        let rs = [5.0, 6.0, 1.0].map(|w| at(1, |r| r.waited_s = w));
+        let mut rs = [5.0, 6.0, 1.0].map(|w| at(1, |r| r.waited_s = w));
         assert_eq!(waited_s(&only(&rs)), 12.0);
+        rs[1].ctx.queued_s = Some(90.0);
+        assert_eq!(waited_s(&only(&rs)), 102.0);
         assert!(
             waited_s(&win(vec![])).is_sign_positive(),
             "an empty sum is -0"

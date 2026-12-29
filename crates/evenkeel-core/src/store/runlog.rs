@@ -142,6 +142,12 @@ fn decode_of(line: &[u8], label: &Label) -> Option<RunRecord> {
 thread_local!(static DECODED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
 
 impl RunRecord {
+    /// The seconds from the request to the command's start: those spent waiting here, and those in
+    /// the queue the request came from, when its caller had one.
+    pub fn waited_in_all_s(&self) -> f64 {
+        self.waited_s + self.ctx.queued_s.unwrap_or(0.0)
+    }
+
     /// Whether every figure is within the range `decode` reads; a NaN or an infinity is in none.
     fn in_range(&self) -> bool {
         let secs = |v: Option<f64>| v.is_none_or(|v| SECONDS.contains(&v));
