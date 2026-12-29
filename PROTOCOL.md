@@ -544,7 +544,7 @@ Body:
 ### 7.4 Hold
 
 `$S/holds/<hold>`, lock-carrying: the holder holds `flock(LOCK_EX)` on it for as long as it holds
-its reservation, and passes that descriptor to its command as fd 3 (section 17). Body:
+its reservation, and passes that descriptor to its command (section 17). Body:
 
 | Key | Type | Rule |
 |---|---|---|
@@ -1583,14 +1583,15 @@ The CLI does not build for Windows.
 
 ## 17. Descriptor and environment contract
 
-A run that starts a command with a hold gives it fd 3, the hold's lock-carrying descriptor;
-otherwise fd 3 is closed in the child (a Go launcher passes a nil `ExtraFiles[0]`). An inherited
-descriptor at 3 is not passed on, so a launcher that needs its own descriptors in the command
-places them above. It sets this environment:
+A run that starts a command with a hold gives it the hold's lock-carrying descriptor at 3. When the
+run's caller has something there that is the command's (a jobserver of `make`, which is at 3 and 4,
+or a redirection), that stays, and the hold comes at the lowest number from 10 on that is not in
+use. It sets this environment:
 
 | Variable | Value |
 |---|---|
-| `EVENKEEL_HOLD` | the hold's name, when the run passes a hold descriptor, which is always fd 3 |
+| `EVENKEEL_HOLD` | the hold's name, when the run passes a hold descriptor |
+| `EVENKEEL_HOLD_FD` | that descriptor's number, when it is not 3 |
 | `EVENKEEL_UNBUDGETED` | the reason, for a fail-open or unbudgeted pass-through run |
 | `EVENKEEL_TELEMETRY` | `1`, for a run that is recording (section 5.3); absent otherwise, an inherited value included |
 
@@ -1606,16 +1607,14 @@ hold of the new attempt: `EVENKEEL_HOLD` names that hold.
 
 A run that is not a pass-through (section 18 rules 1 and 2) builds this contract from its own hold
 only. An ordinary request or a fail-open run removes every inherited `EVENKEEL_HOLD`,
-`EVENKEEL_UNBUDGETED` and `EVENKEEL_TELEMETRY`, and every variable whose name begins
-`EVENKEEL_GRANTED_` (a format-7 client's), from the command's environment before setting its own, and closes (does not pass on) exactly the inherited descriptor 3 when
-`EVENKEEL_HOLD` is set, so that a grandchild does not keep a hold that is not its parent's alive.
-A descriptor 3 that is not a regular file cannot be a hold's (its number was reused after a
-launcher closed the original), and a client SHOULD leave it open. Every other inherited descriptor (a jobserver pipe, `LISTEN_FDS` sockets, the
-user's redirections) is passed through untouched, and `EVENKEEL_STATE_DIR` is not hold context and
-is passed on.
-
-> **Implementation note.** The CLI closes the named descriptor only when it is a regular file at
-> fd 3 or above.
+`EVENKEEL_HOLD_FD`, `EVENKEEL_UNBUDGETED` and `EVENKEEL_TELEMETRY`, and every variable whose name begins
+`EVENKEEL_GRANTED_` (a format-7 client's), from the command's environment before setting its own.
+When `EVENKEEL_HOLD` is set, it closes (does not pass on) exactly the inherited descriptor that
+`EVENKEEL_HOLD_FD` numbers, or 3, so that a grandchild does not keep a hold that is not its parent's
+alive. One that is not a regular file cannot be a hold's (its number was reused after a launcher
+closed the original), and a client SHOULD leave it open. Every other inherited descriptor (a
+jobserver pipe, `LISTEN_FDS` sockets, the user's redirections) reaches the command untouched, at its
+number, and `EVENKEEL_STATE_DIR` is not hold context and is passed on.
 
 > **Implementation note.** The CLI starts a command that a stop round may kill in a process group of
 > its own. Any other command stays in the group of whoever started the run, so that a kill of that
@@ -1636,15 +1635,22 @@ empty variable is absent), in this order:
 
 1. `EVENKEEL_UNBUDGETED` is set: it runs unbudgeted with its
    need, prints a notice, passes the variable on, and writes no degraded record of its own.
-2. `EVENKEEL_HOLD` names a hold whose pid is an ancestor of
-   the run and whose fresh probe in `$S/holds/` fails (some process holds it): it is a
-   **pass-through**, inside its parent's reservation. It does not queue, enter the section or lock
-   anything. It passes its parent's descriptor on unchanged and sets nothing. A hold that is malformed, dead, gone or
-   not an ancestor's, or a `$S` that cannot be resolved, makes the run an ordinary request: a
-   parent that holds the budget is always an ancestor whose hold is live. (When the process table
-   cannot be read, a sandbox's denial included, the CLI takes the hold's pid for an ancestor's: a
-   walk below the hold, section 20, cannot see a broken parent link and does not decide this.)
-3. Otherwise it is an ordinary request.
+2. It is a **pass-through**, inside its parent's reservation, when a live hold (one whose fresh
+   probe in `$S/holds/` fails: some process holds it) is its parent's. That is
+   - the hold `EVENKEEL_HOLD` names, while a process with the hold's pid runs: only what the
+     parent's command started has the name, be it through a process that is not below the parent,
+     such as a build daemon that takes the environment of the client it works for;
+   - otherwise the hold of the nearest process above the run that has one: a command may clear its
+     environment.
+
+   A pass-through does not queue, enter the section or lock anything. It passes its parent's
+   descriptor on unchanged and sets nothing. A run that queued behind the parent that waits for it
+   would wait for ever, which is why the rule leans towards the pass-through: where a sandbox does
+   not let the run see its parent, the name in the environment is trusted, and a process it may not
+   signal counts as one that runs.
+3. Otherwise it is an ordinary request: `EVENKEEL_HOLD` is absent, malformed, or names a hold that
+   is gone, dead, or kept by what its command left behind after its run ended, or `$S` cannot be
+   resolved, and nothing above the run has a live hold.
 
 A pass-through, valid (rule 2) or unbudgeted (rule 1), enters no section and writes nothing under
 `$S`: no ticket, hold, `gen` bump, degraded record or run-log line. It has no
@@ -2056,7 +2062,7 @@ Under the run of section 21.3 (fd 3 = hold,
 `EVENKEEL_HOLD=01791720600000000000-0000007300-000004-gate_big`), the command starts
 `evenkeel run --mem 4G -- make test`.
 
-The nested run finds `EVENKEEL_HOLD` set, pid 7300 among its ancestors, and a fresh probe of
+The nested run finds `EVENKEEL_HOLD` set, a process with pid 7300, and a fresh probe of
 `holds/01791720600000000000-0000007300-000004-gate_big` that fails: some process holds it. It
 starts `make test` with the same descriptor and passes `EVENKEEL_HOLD` on unchanged, setting
 nothing.

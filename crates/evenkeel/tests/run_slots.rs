@@ -17,7 +17,7 @@ use evenkeel_core::spec::{Kib, Label, WallNs};
 use evenkeel_core::store::runlog::RunRecord;
 use evenkeel_sys::host::wall_ns;
 use serde_json::Value;
-use support::{Run, Scratch, until};
+use support::{BIN, Run, Scratch, until};
 
 /// Long enough for a run that may start to have started, and for one that may not to have asked
 /// more than once.
@@ -165,6 +165,32 @@ fn a_light_run_takes_no_slot_and_waits_for_no_one() {
     assert_eq!(heavy.finish(), 0);
     s.started("next");
     assert_eq!((lint.finish(), next.finish()), (0, 0));
+}
+
+/// A run inside another's command takes no slot: also when the command cleared its environment, and
+/// when a process that is not below the run started it with the run's environment, as a build daemon
+/// does. With one slot, which the outer run has, it would wait for ever. Mutations: do not look for a
+/// run above; let only the hold of a run above count.
+#[test]
+fn a_run_inside_another_takes_no_slot_however_it_was_started() {
+    let s = scratch("inside", "rule = \"slots\"\nslots = 1");
+    let inner = "\"$0\" run --label inner --timeout 3s -- touch inner.ran";
+    let kept = "PATH=\"$PATH\" EVENKEEL_STATE_DIR=\"$EVENKEEL_STATE_DIR\"";
+    let ran = "n=0; until test -e inner.ran || test $n = 100; do sleep 0.05; n=$((n + 1)); done";
+    let rows = [
+        ("plain", inner.to_owned()),
+        ("cleared", format!("env -i {kept} {inner}")),
+        ("detached", format!("((sleep 0.2; {inner}) &); {ran}")),
+    ];
+    for (name, script) in rows {
+        let _ = std::fs::remove_file(s.0.join("inner.ran"));
+        let mut cmd = s.command();
+        cmd.args(["run", "--label", name, "--", "/bin/sh", "-c", &script, BIN]);
+        let out = cmd.current_dir(&s.0).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(s.0.join("inner.ran").exists(), "{name}: {err}");
+        assert_eq!((out.status.code(), &*err), (Some(0), ""), "{name}");
+    }
 }
 
 /// Two runs that ask for the same lock do not go on together; the one that waits for it keeps no

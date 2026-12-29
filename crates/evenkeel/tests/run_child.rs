@@ -111,6 +111,27 @@ fn the_command_gets_its_hold_at_3_and_what_the_caller_passed() {
     assert_eq!(s.holds(), 0, "the hold outlived the run");
 }
 
+/// A descriptor 3 of the caller's, as `make` has its job server's there, reaches the command as it
+/// is, and the hold comes at the first number from 10 that is free, which `EVENKEEL_HOLD_FD` says;
+/// through a run inside the run too. Mutations: always give the hold at 3, and the file is gone from
+/// there; leave the number out, and the run inside takes the caller's file for its parent's hold.
+#[test]
+fn a_descriptor_3_of_the_callers_reaches_the_command() {
+    let s = Scratch::new("fd3");
+    let inner = words(&[BIN, "run", "--label", "inner", "--mem", "1M", "--"]);
+    for outer in [&[][..], &inner] {
+        let read = words(&["/bin/sh", "-c", "cat <&3; exec \"$@\"", "sh"]);
+        let cmd = [outer, &read, &helper::argv()].concat();
+        let setup = "echo jobs > in && exec 3<in 10<in &&";
+        let (code, out, err) = s.run(setup, YES, &cmd, &[]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.starts_with(b"jobs\n"), "{out:?}");
+        let said = helper::said(&out);
+        let want = ["fds 0 1 2 3 10 11", "fd11 hold true readonly true"];
+        assert_eq!(said.get(..2), Some(&want.map(String::from)[..]));
+    }
+}
+
 /// SIGINT and SIGPIPE ignored by whoever started the run stay ignored in the command, and
 /// otherwise come as this process inherited them. Mutation: the spawn primitive gives the
 /// command SIGPIPE at its default, and the ignored run reads `sigpipe false`.
@@ -150,24 +171,37 @@ fn bytes_that_are_not_utf8_arrive_intact() {
     assert_eq!(out, b"a\xff\xfeb|\x80\x81z");
 }
 
-/// A command found only through `.` in `PATH` is not run, with status 70; one not found is
-/// 127 and one not executable 126. Each says why, and the grant is released. Mutation: run a
-/// program found through a relative entry as one not found, and the status is 127.
+/// A command is found as a shell finds it, through a relative entry of `PATH` too, and a script
+/// without a `#!` line runs in `/bin/sh` with its arguments, as from any program. Mutations: look
+/// only at the absolute entries, and `relcmd` is not found; leave the shell out, and `bare` is not
+/// executable.
 #[test]
-fn a_command_found_only_through_dot_is_refused() {
+fn a_command_is_found_and_run_as_a_shell_would() {
     let s = Scratch::new("dot");
-    let make = "printf '#!/bin/sh\\necho ran\\n' > relcmd && chmod +x relcmd && \
-                printf '' > plain && PATH=.:/usr/bin:/bin";
+    let make = "mkdir -p bin && printf 'echo \"$0\" \"$@\"\\n' > bin/bare && \
+                printf '#!/bin/sh\\necho ran\\n' > bin/relcmd && chmod +x bin/bare bin/relcmd && \
+                PATH=./bin:/usr/bin:/bin";
+    let cases = [
+        (&["relcmd"][..], "ran\n"),
+        (&["bare", "a", "b c"], "./bin/bare a b c\n"),
+        (&["bin/bare"], "bin/bare\n"),
+    ];
+    for (cmd, want) in cases {
+        let (code, out, err) = s.run(make, YES, &words(cmd), &[]);
+        assert_eq!((code, out, err), (0, want.into(), String::new()), "{cmd:?}");
+    }
+}
+
+/// A command not found is 127 and one not executable 126. Each says why, and the grant is
+/// released. Mutation: give both the status of any other failure, 70.
+#[test]
+fn a_command_that_cannot_start_says_why() {
+    let s = Scratch::new("missing");
+    let make = "printf '' > plain &&";
     let missing = "evenkeel-no-such-command";
     let plain = s.0.join("plain");
     let plain = plain.to_str().unwrap();
     let cases = [
-        (
-            "relcmd",
-            70,
-            "exec: \"relcmd\": cannot run executable found relative to current directory"
-                .to_owned(),
-        ),
         (
             missing,
             127,

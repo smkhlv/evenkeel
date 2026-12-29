@@ -113,7 +113,8 @@ pub fn run_outside(
         }
     }
     let on = rec.as_ref().is_some_and(|r| r.on());
-    let env = child_env(hold.as_ref().map(|h| &h.0), Some(&reason), on, inherited);
+    let named = hold.as_ref().map(|h| (&h.0, launch.hold_at));
+    let env = child_env(named, Some(&reason), on, inherited);
     let fd = hold.as_ref().map(|h| h.1.as_fd());
     let emit = &mut |e, f: Fields| _ = rec.as_deref_mut().map(|r| r.emit(e, &f));
     let live = on.then_some(emit as Emit<'_>);

@@ -120,7 +120,8 @@ pub fn play() {
     // again it answers.
     let open = |n: &i32| (0..3).any(|_| fs::metadata(format!("{fds}/{n}")).is_ok());
     // Opened, not stat'ed: macOS gives `/dev/fd/3` itself the device of `/dev`.
-    let fd3 = File::open(format!("{fds}/3")).ok();
+    let at = std::env::var("EVENKEEL_HOLD_FD").unwrap_or_else(|_| "3".to_owned());
+    let fd3 = File::open(format!("{fds}/{at}")).ok();
     let body = fd3.as_ref().and_then(|hold| {
         let mut body = vec![0; 1 << 16];
         let n = hold.read_at(&mut body, 0).ok()?;
@@ -589,11 +590,11 @@ impl Machine {
         assert_ne!(self.generation("reconciled_ns"), before, "{err}");
     }
 
-    /// Publishes, as a client would, a live hold of `need` MiB labelled `label` that this test
-    /// process owns: a holder that starts and ends at once. Dropping the file ends it.
+    /// Publishes, as a client would, a live hold of `need` MiB labelled `label` of the run [`other`]:
+    /// a holder that starts and ends at once. Dropping the file ends it.
     pub fn publish_hold(&self, label: &str, need: u64) -> File {
         let section = self.enter();
-        let (start, pid) = (wall_ns(), std::process::id());
+        let (start, pid) = (wall_ns(), other());
         let body = format!(
             r#"{{"label":"{label}","pid":{pid},"start_ns":{start},"arrival_ns":{start},"need_mib":{need},"stops":0,"footprint_mib":0,"d_user_ns":0,"d_sys_ns":0,"d_page_wait_ns":0,"normal_share":0,"sampled_ns":0,"victim":false,"learned":false,"child_exited":false}}"#
         );
@@ -609,6 +610,16 @@ impl Machine {
         drop(section);
         hold
     }
+}
+
+/// The pid of a process that is above no run these tests start, unlike this one, inside whose hold
+/// they would be: it ends with this process, whose end of its stdin it reads.
+fn other() -> u32 {
+    use std::process::{Child, Stdio};
+    static OTHER: std::sync::OnceLock<Child> = std::sync::OnceLock::new();
+    let mut cat = Command::new("cat");
+    let cat = cat.stdin(Stdio::piped()).stdout(Stdio::null());
+    OTHER.get_or_init(|| cat.spawn().unwrap()).id()
 }
 
 impl Drop for Machine {

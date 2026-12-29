@@ -3,9 +3,11 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
+use evenkeel_sys::spawn::{HOLD_FD, HOLD_FD_VAR};
+
 use crate::spec::HoldName;
 
-/// The hold the command inherits at descriptor 3.
+/// The hold whose descriptor the command inherits, at 3 or where [`HOLD_FD_VAR`] says.
 pub const HOLD: &str = "EVENKEEL_HOLD";
 /// Why the command runs outside the budget.
 pub const UNBUDGETED: &str = "EVENKEEL_UNBUDGETED";
@@ -18,15 +20,18 @@ const GRANTED: &str = "EVENKEEL_GRANTED_";
 /// directory's override is not.
 fn is_context(key: &OsStr) -> bool {
     key.as_bytes().starts_with(GRANTED.as_bytes())
-        || [HOLD, UNBUDGETED, TELEMETRY].iter().any(|k| key == *k)
+        || [HOLD, HOLD_FD_VAR, UNBUDGETED, TELEMETRY]
+            .iter()
+            .any(|k| key == *k)
 }
 
 /// The command's environment: `inherited` without its grant context, each duplicated key at its
-/// last value, then in section 17's order `EVENKEEL_HOLD` naming `hold`, `EVENKEEL_UNBUDGETED`
-/// with the reason `unbudgeted` when it is not empty, and `EVENKEEL_TELEMETRY=1` when the run
-/// records telemetry. Bytes pass through as they came, valid UTF-8 or not.
+/// last value, then in section 17's order `EVENKEEL_HOLD` naming `hold` and `EVENKEEL_HOLD_FD` the
+/// number of its descriptor when that is not 3, `EVENKEEL_UNBUDGETED` with the reason `unbudgeted`
+/// when it is not empty, and `EVENKEEL_TELEMETRY=1` when the run records telemetry. Bytes pass
+/// through as they came, valid UTF-8 or not.
 pub fn child_env(
-    hold: Option<&HoldName>,
+    hold: Option<(&HoldName, i32)>,
     unbudgeted: Option<&[u8]>,
     telemetry: bool,
     inherited: &[(OsString, OsString)],
@@ -36,8 +41,11 @@ pub fn child_env(
         .filter(|&(i, (k, _))| !is_context(k) && !later(i, k))
         .map(|(_, kv)| kv.clone())
         .collect();
-    if let Some(name) = hold.and_then(HoldName::format) {
+    if let Some((name, at)) = hold.and_then(|(name, at)| Some((name.format()?, at))) {
         env.push((HOLD.into(), name.into()));
+        if at != HOLD_FD {
+            env.push((HOLD_FD_VAR.into(), at.to_string().into()));
+        }
     }
     if let Some(reason) = unbudgeted.filter(|r| !r.is_empty()) {
         env.push((UNBUDGETED.into(), OsString::from_vec(reason.to_vec())));
@@ -65,6 +73,7 @@ mod tests {
             ("PATH", &b"/bin"[..]),
             ("A", b"1"),
             ("EVENKEEL_HOLD", b"01791720000000000000-0000000007-000001"),
+            ("EVENKEEL_HOLD_FD", b"12"),
             ("EVENKEEL_GRANTED_MEM", b"4096"),
             ("EVENKEEL_GRANTED_CPU", b"2"),
             ("EVENKEEL_UNBUDGETED", b"the parent's"),
@@ -85,33 +94,40 @@ mod tests {
         };
         let base = r"PATH=/bin EVENKEEL_STATE_DIR=/s A=2 BIN=\xff\xfe";
         let rows = [
-            ("admitted", true, None, false, " EVENKEEL_HOLD=$H"),
+            ("admitted", Some(3), None, false, " EVENKEEL_HOLD=$H"),
+            (
+                "admitted, with 3 in use",
+                Some(10),
+                None,
+                false,
+                " EVENKEEL_HOLD=$H EVENKEEL_HOLD_FD=10",
+            ),
             (
                 "fail-open with its hold, recording",
-                true,
+                Some(3),
                 Some("state dir gone"),
                 true,
                 " EVENKEEL_HOLD=$H EVENKEEL_UNBUDGETED=state dir gone EVENKEEL_TELEMETRY=1",
             ),
             (
                 "fail-open without a hold",
-                false,
+                None,
                 Some("timeout"),
                 false,
                 " EVENKEEL_UNBUDGETED=timeout",
             ),
             (
                 "an empty reason is none",
-                false,
+                None,
                 Some(""),
                 true,
                 " EVENKEEL_TELEMETRY=1",
             ),
-            ("nothing of its own", false, None, false, ""),
+            ("nothing of its own", None, None, false, ""),
         ];
         for (name, held, reason, telemetry, own) in rows {
             let env = child_env(
-                held.then_some(&hold),
+                held.map(|at| (&hold, at)),
                 reason.map(str::as_bytes),
                 telemetry,
                 &inherited,

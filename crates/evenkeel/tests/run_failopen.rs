@@ -108,7 +108,7 @@ impl Scratch {
         out
     }
 
-    /// A hold of this test process, as a parent run's: its name and its lock.
+    /// A live hold, as a parent run's: its name and its lock.
     fn hold(&self) -> (String, HoldLock) {
         let (name, lock) = self.publish_hold(b"parent");
         (name.format().unwrap(), lock)

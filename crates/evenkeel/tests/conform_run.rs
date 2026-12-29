@@ -63,7 +63,13 @@ fn a_hold_takes_its_need_and_leaves_the_rest() {
 #[test]
 fn a_command_that_closes_its_descriptor_keeps_the_hold() {
     let m = Machine::new("closed descriptor", 256);
-    let closing = ["/bin/sh", "-c", "exec 3<&-; exec \"$@\"", "sh"].map(OsStr::new);
+    let closing = [
+        "/bin/sh",
+        "-c",
+        "eval \"exec ${EVENKEEL_HOLD_FD:-3}<&-\"; exec \"$@\"",
+        "sh",
+    ]
+    .map(OsStr::new);
     let closer = m.client().run_under("closer", &["--mem", "256M"], &closing);
     let found = closer.running();
     assert_eq!((found.fd3, &found.fds[..]), (None, &[0, 1, 2][..]));

@@ -36,6 +36,18 @@ pub fn terminate(pid: i32) -> std::io::Result<()> {
     }
 }
 
+/// Whether some process has `pid`. One this process may not signal has it too: another user's, or
+/// any that a sandbox keeps from it. A pid below 1 is a group's or no process's.
+pub fn exists(pid: i32) -> bool {
+    if pid < 1 {
+        return false;
+    }
+    // SAFETY: signal 0 is never sent, kill only looks; it takes two integers and touches no memory
+    // of this process.
+    let there = unsafe { libc::kill(pid, 0) } == 0;
+    there || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -44,6 +56,15 @@ mod tests {
 
     use super::*;
     use crate::spawn::{Child, Exit, Group, Search, SpawnSpec};
+
+    /// This process and pid 1, which it may not signal, exist; a group, and a pid no process has,
+    /// do not. Mutation: take only a kill that succeeds for a process that exists.
+    #[test]
+    fn who_exists() {
+        let me = i32::try_from(std::process::id()).unwrap();
+        let got = [me, 1, 0, -1, i32::MAX].map(exists);
+        assert_eq!(got, [true, true, false, false, false]);
+    }
 
     /// SIGTERM reaches the test's own sleep, which is reaped as killed by it within 10 s; pids
     /// below 2 are refused before any call, and a pid no process has is `ESRCH`. Mutation: send

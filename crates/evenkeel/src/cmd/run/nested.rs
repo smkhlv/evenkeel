@@ -3,13 +3,13 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::os::fd::OwnedFd;
 
 use evenkeel_core::config::paths::env_value;
 use evenkeel_core::engine::env::TELEMETRY;
 use evenkeel_core::engine::nested::Nested;
 use evenkeel_core::spec::{HoldName, Locks, Mib, Request, format_mib};
 use evenkeel_core::store::Store;
+use evenkeel_sys::spawn::InheritedHold;
 
 use super::child::Launch;
 use super::record::{Of, Record};
@@ -20,7 +20,7 @@ use crate::text::escaped;
 /// runs outside the budget, which a notice says, as `nested` decided: it takes no ticket and
 /// writes nothing in the state directory `store` but its events, when its parent's run records
 /// them, and the command of `launch` gets the environment `inherited` unchanged and the parent's
-/// descriptor, which the run kept, at 3. It takes no lock either: a notice names those it asks for
+/// descriptor, when the run inherited it. It takes no lock either: a notice names those it asks for
 /// that its parent does not hold.
 pub fn pass_through(
     io: &mut Io,
@@ -88,15 +88,15 @@ fn untaken(store: Option<&Store>, parent: Option<&HoldName>, locks: &Locks) -> O
     ))
 }
 
-/// Closes the inherited hold descriptor `fd` of a run that is not a pass-through when it is a
-/// regular file. It stops a command from keeping alive the hold of a run that is not its parent,
+/// Closes the inherited descriptor `kept` of a run that is not a pass-through when it is a
+/// regular file, as a hold is. It stops a command from keeping alive the hold of a run that is not its parent,
 /// which a stale `EVENKEEL_HOLD` names; its anchor is this close, before the run starts anything
 /// that could inherit the descriptor. A descriptor that is not a regular file cannot be a hold's
 /// (a launcher closed the original and its number was reused) and stays open.
-pub fn close_inherited(fd: &mut Option<OwnedFd>) {
-    let regular = |fd: &mut OwnedFd| {
-        let meta = fd.try_clone().and_then(|fd| File::from(fd).metadata());
+pub fn close_inherited(kept: &mut Option<InheritedHold>) {
+    let regular = |kept: &mut InheritedHold| {
+        let meta = kept.fd.try_clone().and_then(|fd| File::from(fd).metadata());
         meta.is_ok_and(|m| m.is_file())
     };
-    drop(fd.take_if(regular));
+    drop(kept.take_if(regular));
 }

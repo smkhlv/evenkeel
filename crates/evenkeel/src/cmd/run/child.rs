@@ -25,9 +25,11 @@ pub struct Launch<'a> {
     /// Whether the run raises its OOM score before the start: not for a `no_restart` label, a
     /// container command or `--restart=no`.
     pub oom: bool,
-    /// The inherited descriptor 3 the run kept: a pass-through's parent hold, or one that is not
-    /// a regular file. The command gets it when the run has no hold of its own to give.
-    pub kept: Option<BorrowedFd<'a>>,
+    /// The inherited descriptor the run kept and its number: a pass-through's parent hold, or one
+    /// that came where a stale hold's would and is not a regular file. The command gets it there.
+    pub kept: Option<(i32, BorrowedFd<'a>)>,
+    /// Where the command gets the run's own hold: 3, or a number that is not in use.
+    pub hold_at: i32,
     /// The run passes through: its command stays in the run's process group whatever its stdin, so
     /// that a stop round's kill of its parent's command's group reaches it.
     pub passes: bool,
@@ -54,15 +56,15 @@ pub struct NotStarted {
     pub notice: String,
 }
 
-/// Starts the command of `launch` with the environment `env` and `at3` at its descriptor 3, at
-/// `place`: in a process group of its own or in the run's.
-/// Every other descriptor the run inherited without close-on-exec is the command's too; the run's
-/// own are all close-on-exec. A program named without a slash is looked up in the run's `PATH`,
-/// and one found only through a relative entry is not run.
+/// Starts the command of `launch` with the environment `env` and the run's `hold`, at `place`: in
+/// a process group of its own or in the run's.
+/// Every descriptor the run inherited without close-on-exec is the command's too, at its number;
+/// the run's own are all close-on-exec. A program named without a slash is looked up in the run's
+/// `PATH` as a shell does.
 pub fn start(
     launch: &Launch<'_>,
     env: &[(OsString, OsString)],
-    at3: Option<BorrowedFd<'_>>,
+    hold: Option<BorrowedFd<'_>>,
     place: Place,
 ) -> Result<Child, NotStarted> {
     let Some((program, args)) = launch.argv.split_first() else {
@@ -82,7 +84,8 @@ pub fn start(
     if launch.oom {
         raise_oom_score();
     }
-    let pass: Vec<(i32, BorrowedFd<'_>)> = at3.into_iter().map(|fd| (3, fd)).collect();
+    let hold = hold.map(|fd| (launch.hold_at, fd));
+    let pass: Vec<(i32, BorrowedFd<'_>)> = launch.kept.into_iter().chain(hold).collect();
     let group = match place {
         Place::Apart => Group::Own,
         Place::Foreground | Place::Beside => Group::Callers,
@@ -94,14 +97,13 @@ pub fn start(
         pass: &pass,
         group,
         close_others: false,
-        search: Search::NoRelativeEntries,
+        search: Search::AnyEntry,
     };
     Child::spawn(&spec).map_err(|e| not_started(program, e))
 }
 
 /// The status and notice of `program` that could not start for `e`: 127 for a
-/// program not found, 126 for one not executable, and 70 for one found only through a relative
-/// `PATH` entry or any other failure.
+/// program not found, 126 for one not executable, and 70 for any other failure.
 fn not_started(program: &OsStr, e: SpawnError) -> NotStarted {
     let bytes = program.as_encoded_bytes();
     let name = escaped(bytes);
@@ -110,17 +112,13 @@ fn not_started(program: &OsStr, e: SpawnError) -> NotStarted {
             ExitStatus::NotFound,
             format!("exec: \"{name}\": executable file not found in $PATH"),
         ),
-        SpawnError::NotFound => (
+        SpawnError::NotFound | SpawnError::RelativePathEntry => (
             ExitStatus::NotFound,
             format!("fork/exec {name}: no such file or directory"),
         ),
         SpawnError::NotExecutable => (
             ExitStatus::NotExecutable,
             format!("fork/exec {name}: permission denied"),
-        ),
-        SpawnError::RelativePathEntry => (
-            ExitStatus::Internal,
-            format!("exec: \"{name}\": cannot run executable found relative to current directory"),
         ),
         SpawnError::Other(e) => (ExitStatus::Internal, format!("fork/exec {name}: {e}")),
     };

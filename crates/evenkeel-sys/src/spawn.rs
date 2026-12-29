@@ -42,6 +42,9 @@ pub enum Search<'a> {
     /// child's environment; the first that holds an executable file of the name decides, and an
     /// empty entry means the working directory.
     NoRelativeEntries,
+    /// As a shell finds it in evenkeel's own `PATH`, relative and empty entries included: for the
+    /// command of a run, whose caller would have run that very file without evenkeel.
+    AnyEntry,
     /// These directories, in order, under the same rule; `PATH` is not read.
     Fixed(&'a [&'a str]),
 }
@@ -83,30 +86,55 @@ impl From<rustix::io::Errno> for SpawnError {
     }
 }
 
-const HOLD_FD: RawFd = 3;
+/// Where a run's command finds the hold it runs in, unless the run's caller has something there.
+pub const HOLD_FD: RawFd = 3;
+/// The variable with the number of the hold's descriptor when it is not [`HOLD_FD`].
+pub const HOLD_FD_VAR: &str = "EVENKEEL_HOLD_FD";
 
-/// Makes the inherited hold's descriptor, 3 whenever `EVENKEEL_HOLD` is set, close-on-exec, and
-/// returns it when it was not: run first, before anything can start a process, so that no child
-/// keeps a parent's hold locked for as long as it runs. Passing the descriptor at 3 gives it to
-/// one child; dropping it closes it. A descriptor already close-on-exec was not inherited, and is
-/// not taken.
-pub fn shield_inherited_hold() -> Option<OwnedFd> {
+/// The descriptor of an inherited hold.
+pub struct InheritedHold {
+    /// The number it came under, at which a command it is passed to must find it.
+    pub at: RawFd,
+    pub fd: OwnedFd,
+}
+
+/// Makes the inherited hold's descriptor close-on-exec, and returns it when it was not: run
+/// first, before anything can start a process, so that no child keeps a parent's hold locked for
+/// as long as it runs. With `EVENKEEL_HOLD` set it is the one `EVENKEEL_HOLD_FD` numbers, else 3.
+/// Passing it on at its number gives it to one child; dropping it closes it. A descriptor already
+/// close-on-exec was not inherited, and is not taken.
+pub fn shield_inherited_hold() -> Option<InheritedHold> {
     if std::env::var_os("EVENKEEL_HOLD").is_none_or(|v| v.is_empty()) {
         return None;
     }
-    let fd = HOLD_FD;
+    let at = std::env::var(HOLD_FD_VAR).ok().and_then(|n| n.parse().ok());
+    let at = at.filter(|n| *n > HOLD_FD).unwrap_or(HOLD_FD);
+    let flags = passed_on(at)?;
+    // SAFETY: F_SETFD sets the flags of the open descriptor read above.
+    if unsafe { libc::fcntl(at, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return None;
+    }
+    // SAFETY: `at` is open and was not close-on-exec, so it came through exec and nothing in this
+    // process owns it.
+    let fd = unsafe { OwnedFd::from_raw_fd(at) };
+    Some(InheritedHold { at, fd })
+}
+
+/// The number at which a run's command gets its hold: [`HOLD_FD`], unless the run was started with
+/// something there that is its command's (`make`'s job server, a redirection of the caller's), or
+/// keeps `kept` there; then the first from 10 on that is free. What evenkeel opened itself is
+/// close-on-exec, and so in nobody's way.
+pub fn free_hold_fd(kept: Option<RawFd>) -> RawFd {
+    let free = |fd: &RawFd| Some(*fd) != kept && passed_on(*fd).is_none();
+    let numbers = std::iter::once(HOLD_FD).chain(10..);
+    numbers.take(1 << 16).find(free).unwrap_or(HOLD_FD)
+}
+
+/// The flags of `fd` when it is open and a program started from here would get it.
+fn passed_on(fd: RawFd) -> Option<i32> {
     // SAFETY: F_GETFD on a plain number only reads its flags, or fails when it is not open.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags < 0 || flags & libc::FD_CLOEXEC != 0 {
-        return None;
-    }
-    // SAFETY: F_SETFD sets the flags of the open descriptor read above.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-        return None;
-    }
-    // SAFETY: `fd` is open and was not close-on-exec, so it came through exec and nothing in this
-    // process owns it.
-    Some(unsafe { OwnedFd::from_raw_fd(fd) })
+    (flags >= 0 && flags & libc::FD_CLOEXEC == 0).then_some(flags)
 }
 
 /// Whether standard input is a terminal whose foreground group is this process's group: the
@@ -184,6 +212,9 @@ impl Usage {
 /// only after it is made, and a fork in between would give that child the write end.
 static SPAWN: Mutex<()> = Mutex::new(());
 
+/// What runs a file the kernel cannot.
+const SHELL: &std::ffi::CStr = c"/bin/sh";
+
 /// What the child reports through the error pipe: which step failed, then its errno.
 const SETUP: i32 = 0;
 const EXEC: i32 = 1;
@@ -192,6 +223,8 @@ const EXEC: i32 = 1;
 struct Plan<'a> {
     path: &'a CString,
     argv: &'a [*const c_char],
+    /// What runs `path` when the kernel knows no way to: the shell, as `execvp` has it.
+    shell_argv: &'a [*const c_char],
     envp: &'a [*const c_char],
     /// (a close-on-exec copy above every target, the target)
     moves: &'a [(RawFd, RawFd)],
@@ -204,7 +237,9 @@ struct Plan<'a> {
 }
 
 impl Child {
-    /// Starts `spec`: it returns once the child has run `execve`, or with why it could not.
+    /// Starts `spec`: it returns once the child has run `execve`, or with why it could not. A file
+    /// the kernel cannot run, as a script without a `#!` line, goes to `/bin/sh`, as from a shell
+    /// or `execvp`.
     pub fn spawn(spec: &SpawnSpec<'_>) -> Result<Child, SpawnError> {
         let env = last_of_each(spec.env);
         let path = cstring(resolve(spec.program, spec.search)?.as_os_str().as_bytes())?;
@@ -218,6 +253,8 @@ impl Child {
             .map(|(k, v)| cstring(&[k.as_bytes(), b"=", v.as_bytes()].concat()))
             .collect::<Result<_, _>>()?;
         let (argv_ptrs, envp_ptrs) = (pointers(&argv), pointers(&envp));
+        let mut shell_ptrs = vec![SHELL.as_ptr(), path.as_ptr()];
+        shell_ptrs.extend(argv_ptrs.iter().skip(1));
         let targets = spec.pass.iter().map(|&(target, _)| target);
         if targets.clone().any(|t| t < 0) {
             return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
@@ -246,6 +283,7 @@ impl Child {
         let plan = Plan {
             path: &path,
             argv: &argv_ptrs,
+            shell_argv: &shell_ptrs,
             envp: &envp_ptrs,
             moves: &moves,
             report: report.as_raw_fd(),
@@ -574,6 +612,10 @@ fn in_child(plan: &Plan<'_>) -> ! {
     // SAFETY: the path is a C string and both arrays are null-terminated arrays of C strings,
     // all built before the fork and alive in this copy of the memory.
     unsafe { libc::execve(plan.path.as_ptr(), plan.argv.as_ptr(), plan.envp.as_ptr()) };
+    if io::Error::last_os_error().raw_os_error() == Some(libc::ENOEXEC) {
+        // SAFETY: as above, with the shell's own path and its arguments.
+        unsafe { libc::execve(SHELL.as_ptr(), plan.shell_argv.as_ptr(), plan.envp.as_ptr()) };
+    }
     fail(plan.report, EXEC)
 }
 
@@ -634,8 +676,8 @@ pub fn resolve(program: &OsStr, search: Search<'_>) -> Result<PathBuf, SpawnErro
     let path = std::env::var_os("PATH").unwrap_or_default();
     let entries: Vec<&OsStr> = match search {
         // An empty PATH has no entries, as Go's `filepath.SplitList` reads it.
-        Search::NoRelativeEntries if path.is_empty() => Vec::new(),
-        Search::NoRelativeEntries => (path.as_bytes().split(|&b| b == b':'))
+        Search::NoRelativeEntries | Search::AnyEntry if path.is_empty() => Vec::new(),
+        Search::NoRelativeEntries | Search::AnyEntry => (path.as_bytes().split(|&b| b == b':'))
             .map(OsStr::from_bytes)
             .collect(),
         Search::Fixed(dirs) => dirs.iter().map(OsStr::new).collect(),
@@ -648,7 +690,7 @@ pub fn resolve(program: &OsStr, search: Search<'_>) -> Result<PathBuf, SpawnErro
         };
         let candidate = dir.join(program);
         if is_executable(&candidate) {
-            if !candidate.is_absolute() {
+            if !candidate.is_absolute() && !matches!(search, Search::AnyEntry) {
                 return Err(SpawnError::RelativePathEntry);
             }
             return Ok(candidate);

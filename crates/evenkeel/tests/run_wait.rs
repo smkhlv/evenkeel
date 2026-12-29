@@ -146,7 +146,7 @@ fn one_that_does_not_fit_waits_for_the_holder() {
     let (head, tail) = line.split_once("; holders: ").unwrap();
     let want = "evenkeel: waiting for mem 999999 GiB: position 1 (0s); needs 999999 GiB, ";
     assert!(head.starts_with(want), "{line}");
-    let want = format!("{HOLDER} {} mem 1 MiB (", std::process::id());
+    let want = format!("{HOLDER} {} mem 1 MiB (", support::other());
     let note = "s); stdin is a pipe: if the command writing it holds a grant, ";
     assert!(tail.starts_with(&want) && tail.contains(note), "{line}");
     assert!(tail.ends_with(&format!("{ADVICE}\n")), "{line}");
@@ -168,7 +168,7 @@ fn no_wait_refuses() {
     let holder = s.hold();
     let (code, err) = s.run("--restart=yes --no-wait --mem 999999G -- true");
     let refusal = "evenkeel: not admitted at once (--no-wait); holders:";
-    let want = format!("{refusal} {HOLDER} {} mem 1 MiB (0s)\n", std::process::id());
+    let want = format!("{refusal} {HOLDER} {} mem 1 MiB (0s)\n", support::other());
     assert_eq!(
         (code, past_over(&err), s.queue()),
         (75, want.as_str(), vec![])

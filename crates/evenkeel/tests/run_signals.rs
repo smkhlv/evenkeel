@@ -169,7 +169,7 @@ fn alive(pid: i32) -> bool {
 fn a_signal_to_the_run_reaches_the_command_group() {
     let dir = Scratch::new("group");
     let script = "ulimit -c 0; echo $$ > \"$0\"; \
-                  sh -c 'echo $$ > \"$0\"; exec sleep 5 3>&-' \"$1\"; :";
+                  sh -c 'echo $$ > \"$0\"; eval \"exec sleep 5 ${EVENKEEL_HOLD_FD:-3}>&-\"' \"$1\"; :";
     for (n, (sig, name)) in SIGNALS.into_iter().enumerate() {
         let (sh_file, gc_file) = (dir.path(&format!("sh{n}")), dir.path(&format!("gc{n}")));
         let run = dir.start(script, &[&sh_file, &gc_file], None);

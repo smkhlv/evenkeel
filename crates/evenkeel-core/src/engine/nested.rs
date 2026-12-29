@@ -15,7 +15,7 @@ use crate::store::holds::probe;
 use crate::store::layout::Entry;
 
 pub enum Nested {
-    /// Inside the live hold of an ancestor, whose descriptor the command gets unchanged.
+    /// Inside the live hold of the run whose command this run is part of.
     PassThrough { parent: HoldName },
     /// Under a parent that runs outside the budget, for this reason.
     Unbudgeted { reason: OsString },
@@ -28,12 +28,12 @@ pub enum Nested {
 pub enum NestedMiss {
     /// It is not a hold's name.
     Malformed,
-    /// Its pid is not an ancestor of this process.
-    NotAncestor,
     /// The state directory could not be opened.
     Unresolved,
     /// The hold is gone, or no process holds its lock.
     Dead,
+    /// Its run has ended, and something its command left behind holds the lock.
+    Ended,
 }
 
 impl NestedMiss {
@@ -41,56 +41,88 @@ impl NestedMiss {
     pub fn name(self) -> &'static str {
         match self {
             NestedMiss::Malformed => "malformed",
-            NestedMiss::NotAncestor => "not_ancestor",
             NestedMiss::Unresolved => "unresolved",
             NestedMiss::Dead => "dead",
+            NestedMiss::Ended => "ended",
         }
     }
 }
 
 /// How a run decides its context from the environment `env` it inherited, a later duplicate
-/// winning and an empty value counting as unset. With `EVENKEEL_UNBUDGETED` set it runs
-/// unbudgeted under its parent. With `EVENKEEL_HOLD` naming a hold of `store` whose pid is an
-/// ancestor of this process and whose fresh probe fails (some process holds it) it passes
-/// through. A hold that is malformed, dead, gone or not an ancestor's, or a state directory that
-/// could not be opened (`store` is `None`), makes it an ordinary request, saying which: a parent
-/// that holds the budget is always an ancestor whose hold is live. Rule 1 needs no state
-/// directory. It writes nothing.
+/// winning and an empty value counting as unset, and from the processes above it. With
+/// `EVENKEEL_UNBUDGETED` set it runs unbudgeted under its parent. With `EVENKEEL_HOLD` naming a
+/// hold of `store` whose fresh probe fails (some process holds it) and whose run still runs, it
+/// passes through: only what that run's command started has the name, be it through a daemon that
+/// took its client's environment. Without one, a live hold of the nearest run among its ancestors
+/// makes it a pass-through all the same, since a command may clear its environment; a run that
+/// queued behind the run that waits for it would wait for ever. Otherwise it is an ordinary
+/// request, saying why the name did not count. Rule 1 needs no state directory (`store` is `None`
+/// when it could not be opened). It writes nothing.
 pub fn decide_nested(
     env: &[(OsString, OsString)],
     sampler: &mut Sampler,
     store: Option<&Store>,
 ) -> Nested {
     let me = Pid::new(std::process::id().into());
-    decide(env, |pid| is_ancestor(sampler, pid, me), store)
+    let runs = |pid: Pid| Some(pid) != me && evenkeel_sys::proc::exists(pid.get());
+    let above = || me.map_or(Vec::new(), |me| sampler.above(me));
+    decide(env, runs, above, store)
 }
 
 fn decide(
     env: &[(OsString, OsString)],
-    mut is_ancestor: impl FnMut(Pid) -> bool,
+    runs: impl Fn(Pid) -> bool,
+    above: impl FnOnce() -> Vec<Pid>,
     store: Option<&Store>,
 ) -> Nested {
     let set = |key: &str| env_value(env, key);
     if let Some(reason) = set(UNBUDGETED) {
         return Nested::Unbudgeted { reason };
     }
-    let Some(raw) = set(HOLD) else {
-        return Nested::Own { miss: None };
+    let miss = match set(HOLD).map(|raw| named(&raw, runs, store)) {
+        Some(Ok(parent)) => return Nested::PassThrough { parent },
+        Some(Err(miss)) => Some(miss),
+        None => None,
     };
-    let own = |miss| Nested::Own { miss: Some(miss) };
-    let Some(parent) = HoldName::parse(raw.as_bytes()) else {
-        return own(NestedMiss::Malformed);
-    };
-    if !is_ancestor(parent.pid) {
-        return own(NestedMiss::NotAncestor);
+    match store.and_then(|s| of_a_run_above(s, above)) {
+        Some(parent) => Nested::PassThrough { parent },
+        None => Nested::Own { miss },
     }
-    let Some(store) = store else {
-        return own(NestedMiss::Unresolved);
-    };
-    if !held(store, &raw) {
-        return own(NestedMiss::Dead);
+}
+
+/// The hold `raw` names, when it is live and its run still `runs`.
+fn named(
+    raw: &OsString,
+    runs: impl Fn(Pid) -> bool,
+    store: Option<&Store>,
+) -> Result<HoldName, NestedMiss> {
+    let hold = HoldName::parse(raw.as_bytes()).ok_or(NestedMiss::Malformed)?;
+    let store = store.ok_or(NestedMiss::Unresolved)?;
+    if !held(store, raw) {
+        return Err(NestedMiss::Dead);
     }
-    Nested::PassThrough { parent }
+    if !runs(hold.pid) {
+        return Err(NestedMiss::Ended);
+    }
+    Ok(hold)
+}
+
+/// The live hold of the nearest run among the processes `above` this one. Without a hold no process
+/// is listed, and no hold but one of theirs is probed.
+fn of_a_run_above(store: &Store, above: impl FnOnce() -> Vec<Pid>) -> Option<HoldName> {
+    let names = store.names(Entry::Holds).ok()?;
+    let holds = names
+        .iter()
+        .filter_map(|raw| Some((raw, HoldName::parse(raw.as_bytes())?)));
+    let holds: Vec<(&OsString, HoldName)> = holds.collect();
+    if holds.is_empty() {
+        return None;
+    }
+    let mut theirs = above()
+        .into_iter()
+        .flat_map(|pid| holds.iter().filter(move |h| h.1.pid == pid));
+    let live = theirs.find(|(raw, _)| held(store, raw));
+    live.map(|(_, hold)| hold.clone())
 }
 
 /// Whether the hold `name` of `store` is live: some process holds the lock its fresh probe
@@ -103,19 +135,6 @@ fn held(store: &Store, name: &OsString) -> bool {
     matches!(probe(&opened.file, &path), Ok(false))
 }
 
-/// Whether `pid` is an ancestor of this process `me`, on one listing of the process table. Neither
-/// this process nor pid 1 counts. The hold's name carries the wall clock its run read, which a
-/// test hook may shift, not its process's start, so the pid alone is tested. A table that cannot
-/// be read, or that a sandbox denies, counts as an ancestor's: the live hold the environment names
-/// is then trusted, rather than queueing behind a parent that may hold the whole budget.
-fn is_ancestor(sampler: &mut Sampler, pid: Pid, me: Option<Pid>) -> bool {
-    if pid.get() <= 1 || Some(pid) == me {
-        return false;
-    }
-    let me = me.map_or(0, Pid::get);
-    sampler.below(pid.get(), me).unwrap_or(true)
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -123,37 +142,20 @@ mod tests {
 
     use super::*;
     use crate::store::policy::tests::{Scratch, open};
+    use crate::store::publish::HoldLock;
     use crate::store::section::tests::{entered, hold};
 
-    fn me() -> Option<Pid> {
-        Pid::new(std::process::id().into())
-    }
-
-    /// The parent of this process is its ancestor, and neither this process, pid 1 nor a pid no
-    /// process has is. Mutation: drop the pid-1 test, and pid 1 reads as an ancestor.
-    #[test]
-    fn ancestry_on_one_listing() {
-        let mut s = Sampler::new();
-        let parent = Pid::new(std::os::unix::process::parent_id().into()).unwrap();
-        let pids = [parent, me().unwrap(), Pid::new(1).unwrap()];
-        let got = pids.map(|p| is_ancestor(&mut s, p, me()));
-        assert_eq!(got, [true, false, false]);
-        let none = Pid::new(i32::MAX.into()).unwrap();
-        assert!(!is_ancestor(&mut s, none, me()));
-    }
-
-    /// In a macOS sandbox that denies the process table, a hold is trusted even where the walk
-    /// below its pid (section 20) would not find this process, as after a double fork. Rerun
-    /// under `sandbox-exec`; a child is no ancestor, and only a denied listing makes it one here.
-    /// Mutation: decide ancestry from `Sampler::tree`, which walks when the listing is denied.
+    /// In a macOS sandbox that denies the process table and every signal, the live hold the
+    /// environment names still counts, while no ancestor can be found. Rerun under `sandbox-exec`.
+    /// Mutation: take a process that may not be signalled for one that is gone.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_denied_listing_trusts_the_hold() {
+    fn a_sandbox_that_hides_processes_trusts_the_name() {
         const DENIED: &str = "EVENKEEL_TEST_DENIED_LISTING";
-        let name = "engine::nested::tests::a_denied_listing_trusts_the_hold";
+        let name = "engine::nested::tests::a_sandbox_that_hides_processes_trusts_the_name";
         if std::env::var_os(DENIED).is_none() {
-            let profile =
-                r#"(version 1)(allow default)(deny sysctl-read (sysctl-name-prefix "kern.proc."))"#;
+            let profile = "(version 1)(allow default)(deny signal)\
+                (deny sysctl-read (sysctl-name-prefix \"kern.proc.\"))";
             let mut sandbox = std::process::Command::new("/usr/bin/sandbox-exec");
             sandbox
                 .args(["-p", profile])
@@ -164,15 +166,30 @@ mod tests {
             assert!(status.success(), "{name} failed in a sandbox");
             return;
         }
-        let mut s = Sampler::new();
-        let mut child = crate::store::spawn(std::process::Command::new("sleep").arg("30"));
-        let pid = Pid::new(child.id().into()).unwrap();
-        let denied = s.below(pid.get(), me().unwrap().get());
-        let trusted = is_ancestor(&mut s, pid, me());
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(denied.is_err(), "the sandbox did not deny the listing");
-        assert!(trusted);
+        let s = Scratch::new();
+        let store = open(&s);
+        let (live, _lock) = parents_hold(&store);
+        let mut sampler = Sampler::new();
+        let named = decide_nested(&env(&[(HOLD, &live)]), &mut sampler, Some(&store));
+        let unnamed = decide_nested(&[], &mut sampler, Some(&store));
+        assert_eq!(
+            [named, unnamed].map(|n| kind(n, parent())),
+            ["pass", "own "]
+        );
+    }
+
+    fn parent() -> Pid {
+        Pid::new(std::os::unix::process::parent_id().into()).unwrap()
+    }
+
+    /// A live hold in the name of this process's parent, and what keeps it live.
+    fn parents_hold(store: &Store) -> (String, HoldLock) {
+        let mut body = hold(0, 128);
+        body.pid = parent();
+        let section = entered(store.enter(Duration::from_secs(5)));
+        let published = section.publish_hold(&body);
+        let (name, lock) = published.unwrap_or_else(|e| panic!("{}", e.text()));
+        (name.format().unwrap(), lock)
     }
 
     fn kind(n: Nested, parent: Pid) -> String {
@@ -194,75 +211,77 @@ mod tests {
     #[test]
     fn rule_1_without_a_state_directory() {
         let name = "01791720000000000000-0000004321-000001-x";
-        let hold = &[(UNBUDGETED, "gone"), (HOLD, name)];
-        let pid = Pid::new(1).unwrap();
-        assert_eq!(
-            kind(decide(&env(hold), |_| true, None), pid),
-            "unbudgeted gone"
-        );
-        let got = [true, false].map(|a| kind(decide(&env(&[(HOLD, name)]), |_| a, None), pid));
-        assert_eq!(got, ["own unresolved", "own not_ancestor"]);
+        let decide = |vars| kind(decide(&env(vars), |_| true, Vec::new, None), parent());
+        let got = [
+            decide(&[(UNBUDGETED, "gone"), (HOLD, name)]),
+            decide(&[(HOLD, name)]),
+        ];
+        assert_eq!(got, ["unbudgeted gone", "own unresolved"]);
     }
 
-    /// Rules 1 and 2 of section 18, with stale holds: a run passes through only a live hold of an
-    /// ancestor, saying why it does not, and an unbudgeted parent wins over any hold. Mutations: skip the probe, and "dead" passes
-    /// through; skip the ancestry, and no pid is asked about.
+    /// Rules 1 and 2 of section 18, with stale holds: a run passes through the live hold its
+    /// environment names while that hold's run runs, or the one of a run above it, says why the
+    /// name did not count, and an unbudgeted parent wins over any hold. Mutations: skip the probe,
+    /// and "dead" passes through; do not ask whether the run runs, and "ended" does; do not look
+    /// above, and a cleared environment makes an ordinary run.
     #[test]
     fn rules_1_and_2_with_a_stale_hold() {
         let s = Scratch::new();
         let store = open(&s);
-        let parent = Pid::new(std::os::unix::process::parent_id().into()).unwrap();
-        let mut body = hold(0, 128);
-        body.pid = parent;
-        let section = entered(store.enter(Duration::from_secs(5)));
-        let published = section.publish_hold(&body);
-        let (live, _lock) = published.unwrap_or_else(|e| panic!("{}", e.text()));
-        drop(section);
-        let live = live.format().unwrap();
+        let (live, _lock) = parents_hold(&store);
         let live = live.as_str();
         let dead = "01791720000000000000-0000004321-000001-dead";
         std::fs::write(s.state().join("holds").join(dead), "{}").unwrap();
         let gone = "01791720000000000000-0000004321-000009-gone";
         let why = "state dir gone";
         type Vars<'a> = &'a [(&'a str, &'a str)];
-        let rows: [(&str, Vars, bool, &str); 11] = [
-            ("live ancestor", &[(HOLD, live)], true, "pass"),
+        // Whether the named hold's run runs, and whether a live hold's run is above this process.
+        let rows: [(&str, Vars, bool, bool, &str); 13] = [
+            ("live", &[(HOLD, live)], true, false, "pass"),
             (
                 "a later duplicate wins",
                 &[(HOLD, "x"), (HOLD, live)],
                 true,
+                false,
                 "pass",
             ),
             (
                 "an empty value is unset",
                 &[(HOLD, live), (HOLD, "")],
                 true,
+                false,
                 "own ",
             ),
-            (
-                "not an ancestor",
-                &[(HOLD, live)],
-                false,
-                "own not_ancestor",
-            ),
-            ("dead", &[(HOLD, dead)], true, "own dead"),
-            ("gone", &[(HOLD, gone)], true, "own dead"),
+            ("its run ended", &[(HOLD, live)], false, false, "own ended"),
+            ("dead", &[(HOLD, dead)], true, false, "own dead"),
+            ("gone", &[(HOLD, gone)], true, false, "own dead"),
             (
                 "not a hold name",
                 &[(HOLD, "../holds")],
                 true,
+                false,
                 "own malformed",
             ),
-            ("unset", &[("EVENKEEL_STATE_DIR", "/s")], true, "own "),
+            (
+                "unset",
+                &[("EVENKEEL_STATE_DIR", "/s")],
+                true,
+                false,
+                "own ",
+            ),
+            ("cleared under a run", &[], false, true, "pass"),
+            ("stale under a run", &[(HOLD, dead)], false, true, "pass"),
             (
                 "unbudgeted over a dead hold",
                 &[(UNBUDGETED, why), (HOLD, dead)],
                 false,
+                true,
                 "unbudgeted state dir gone",
             ),
             (
                 "unbudgeted over a live one",
                 &[(HOLD, live), (UNBUDGETED, why)],
+                true,
                 true,
                 "unbudgeted state dir gone",
             ),
@@ -270,22 +289,33 @@ mod tests {
                 "an empty reason is unset",
                 &[(UNBUDGETED, ""), (HOLD, live)],
                 true,
+                false,
                 "pass",
             ),
         ];
-        for (name, vars, ancestor, want) in rows {
-            let mut asked = None;
-            let is_ancestor = |pid| {
-                asked = Some(pid);
-                ancestor
-            };
-            let got = kind(decide(&env(vars), is_ancestor, Some(&store)), parent);
-            assert_eq!(got, want, "{name}");
-            if want == "pass" {
-                assert_eq!(asked, Some(parent), "{name}: the pid asked about");
-            }
+        for (name, vars, runs, above, want) in rows {
+            let me = Pid::new(std::process::id().into()).unwrap();
+            let above = || if above { vec![me, parent()] } else { vec![me] };
+            let runs = |pid| runs && pid == parent();
+            let got = decide(&env(vars), runs, above, Some(&store));
+            assert_eq!(kind(got, parent()), want, "{name}");
         }
-        let got = decide_nested(&env(&[(HOLD, live)]), &mut Sampler::new(), Some(&store));
-        assert_eq!(kind(got, parent), "pass", "through the process table");
+        for vars in [&[(HOLD, live)][..], &[]] {
+            let got = decide_nested(&env(vars), &mut Sampler::new(), Some(&store));
+            assert_eq!(
+                kind(got, parent()),
+                "pass",
+                "{vars:?}: through the process table"
+            );
+        }
+    }
+
+    /// Without a live hold no process is listed. Mutation: ask for the ancestors all the same.
+    #[test]
+    fn an_empty_queue_lists_no_process() {
+        let s = Scratch::new();
+        let asked = || panic!("asked for the processes above");
+        let got = decide(&[], |_| true, asked, Some(&open(&s)));
+        assert_eq!(kind(got, parent()), "own ");
     }
 }

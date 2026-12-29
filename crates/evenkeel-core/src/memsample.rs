@@ -252,7 +252,7 @@ impl Sampler {
     /// Whether `pid` is one of `roots` or below one, in the listing the last [`Sampler::daemons`]
     /// that found a daemon read.
     pub fn under(&self, pid: Pid, roots: &[Pid]) -> bool {
-        under(self.table.entries(), pid.get(), roots)
+        under(self.table.entries(), pid, roots)
     }
 
     /// For each root, from one listing, the summed footprint of its descendants, the root itself
@@ -271,11 +271,10 @@ impl Sampler {
         Ok(alive_in(self.list()?, &root))
     }
 
-    /// Whether `pid` is below `root` on one listing of the whole process table. A denied listing
-    /// fails: the walk [`Sampler::tree`] may take instead sees only `root`'s side of a broken link.
-    pub fn below(&mut self, root: i32, pid: i32) -> Result<bool, ListingFailed> {
-        let procs = self.list()?;
-        Ok(root != pid && descendants(root, &children(procs)).contains(&pid))
+    /// The ancestors of `pid`, its parent first, on one listing of the whole process table; none
+    /// when that cannot be read.
+    pub fn above(&mut self, pid: Pid) -> Vec<Pid> {
+        self.list().map_or(Vec::new(), |procs| above(procs, pid))
     }
 
     /// For each root, from one listing, whether it is still listed, as [`Sampler::alive`] says;
@@ -397,18 +396,24 @@ pub(crate) fn children(procs: &[ProcEntry]) -> HashMap<i32, Vec<i32>> {
 }
 
 /// Whether `pid` is one of `roots` or has one among its ancestors in `procs`.
-fn under(procs: &[ProcEntry], mut pid: i32, roots: &[Pid]) -> bool {
-    // A listing is no snapshot: parents that go round in it end with its length.
-    for _ in procs {
-        if roots.iter().any(|r| r.get() == pid) {
-            return true;
-        }
-        let Some(p) = procs.iter().find(|p| p.pid == pid) else {
-            return false;
-        };
-        pid = p.ppid;
+fn under(procs: &[ProcEntry], pid: Pid, roots: &[Pid]) -> bool {
+    roots.contains(&pid) || above(procs, pid).iter().any(|p| roots.contains(p))
+}
+
+/// The ancestors of `pid` in `procs`, its parent first, up to one that is not listed.
+fn above(procs: &[ProcEntry], pid: Pid) -> Vec<Pid> {
+    let parent = |pid: Pid| {
+        let p = procs.iter().find(|p| p.pid == pid.get())?;
+        Pid::new(p.ppid.into())
+    };
+    let mut up: Vec<Pid> = Vec::new();
+    let mut at = pid;
+    // A listing is no snapshot: parents may go round in it.
+    while let Some(next) = parent(at).filter(|p| *p != pid && !up.contains(p)) {
+        up.push(next);
+        at = next;
     }
-    false
+    up
 }
 
 /// `root` and every process below it, sorted.
@@ -1548,8 +1553,8 @@ mod tests {
     }
 
     /// A process below another run's is that run's, however deep, and so is that run's own; one below
-    /// a process that is gone, or in a listing whose parents go round, is nobody's. Mutation: look at
-    /// the parent alone.
+    /// a process that is gone, or in a listing whose parents go round, is nobody's. What is above a
+    /// process begins with its parent. Mutation: look at the parent alone.
     #[test]
     fn a_process_below_a_run_is_the_runs() {
         let p = |pid, ppid| ProcEntry {
@@ -1562,11 +1567,15 @@ mod tests {
             name_len: 0,
         };
         let procs = [p(5, 1), p(6, 5), p(7, 6), p(8, 99), p(20, 21), p(21, 20)];
-        let of = |pid| under(&procs, pid, &[Pid::new(5).unwrap(), Pid::new(30).unwrap()]);
+        let pid = |n| Pid::new(n).unwrap();
+        let of = |n| under(&procs, pid(n), &[pid(5), pid(30)]);
         assert_eq!(
             [5, 6, 7, 8, 20, 1].map(of),
             [true, true, true, false, false, false]
         );
+        let up = |n| -> Vec<i32> { above(&procs, pid(n)).iter().map(|p| p.get()).collect() };
+        let want: [&[i32]; 4] = [&[1], &[6, 5, 1], &[99], &[21]];
+        assert_eq!([5, 7, 8, 20].map(up), want);
     }
 
     /// What a process of a daemon counts for its run: nothing of what it did before it was linked,

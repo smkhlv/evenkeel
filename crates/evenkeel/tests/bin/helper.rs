@@ -38,8 +38,9 @@ pub fn said(out: &[u8]) -> Vec<String> {
 }
 
 /// With `MODE` set, prints one `helper: ` line for each of: its open descriptors (`fds 0 1 2`);
-/// when 3 is open, whether it is the file `EVENKEEL_HOLD` names in the state directory's `holds`
-/// and whether it is open for reading only (`fd3 hold true readonly true`); `EVENKEEL_HOLD` and
+/// when 3, or the number in `EVENKEEL_HOLD_FD`, is open, whether it is the file `EVENKEEL_HOLD`
+/// names in the state directory's `holds` and whether it is open for reading only
+/// (`fd3 hold true readonly true`); `EVENKEEL_HOLD` and
 /// `EVENKEEL_UNBUDGETED` (`hold -` when unset); and whether SIGINT and SIGPIPE were ignored.
 /// Without `MODE` it does nothing.
 pub fn serve() {
@@ -54,10 +55,12 @@ pub fn serve() {
     println!("helper: fds {}", open.join(" "));
     let var = |name| std::env::var_os(name);
     let id = |m: std::fs::Metadata| (m.dev(), m.ino());
-    if open.iter().any(|n| n == "3") {
+    let at = var("EVENKEEL_HOLD_FD").and_then(|n| n.into_string().ok());
+    let at = at.unwrap_or_else(|| "3".to_owned());
+    if open.contains(&at) {
         // Opened, not stat'ed: macOS gives `/dev/fd/3` itself the device of `/dev`.
-        let fd3 = std::fs::File::open(format!("{FDS}/3")).and_then(|f| f.metadata());
-        let fd3 = fd3.map(id).ok();
+        let fd = std::fs::File::open(format!("{FDS}/{at}")).and_then(|f| f.metadata());
+        let fd = fd.map(id).ok();
         let hold = match (var("EVENKEEL_STATE_DIR"), var("EVENKEEL_HOLD")) {
             (Some(dir), Some(name)) => {
                 let path = Path::new(&dir).join("holds").join(name);
@@ -65,8 +68,8 @@ pub fn serve() {
             }
             _ => None,
         };
-        let is_hold = hold.is_some() && fd3 == hold;
-        println!("helper: fd3 hold {is_hold} readonly {}", read_only());
+        let is_hold = hold.is_some() && fd == hold;
+        println!("helper: fd{at} hold {is_hold} readonly {}", read_only(&at));
     }
     for (word, name) in [
         ("hold", "EVENKEEL_HOLD"),
@@ -83,20 +86,20 @@ pub fn serve() {
     );
 }
 
-/// Whether descriptor 3 is open for reading only: macOS refuses to open `/dev/fd/3` for writing
-/// then.
+/// Whether the descriptor `at` is open for reading only: macOS refuses to open `/dev/fd/N` for
+/// writing then.
 #[cfg(target_os = "macos")]
-fn read_only() -> bool {
+fn read_only(at: &str) -> bool {
     std::fs::OpenOptions::new()
         .write(true)
-        .open("/dev/fd/3")
+        .open(format!("/dev/fd/{at}"))
         .is_err()
 }
 
-/// Whether descriptor 3 is open for reading only, from the access mode `fdinfo` lists.
+/// Whether the descriptor `at` is open for reading only, from the access mode `fdinfo` lists.
 #[cfg(target_os = "linux")]
-fn read_only() -> bool {
-    let info = std::fs::read_to_string("/proc/self/fdinfo/3").unwrap_or_default();
+fn read_only(at: &str) -> bool {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{at}")).unwrap_or_default();
     let flags = info.lines().find_map(|l| l.strip_prefix("flags:"));
     let flags = flags.and_then(|f| u32::from_str_radix(f.trim(), 8).ok());
     flags.is_some_and(|f| f & 3 == 0)

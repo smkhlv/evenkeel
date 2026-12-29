@@ -206,7 +206,7 @@ fn shield() {
     println!("helper: cloexec {}", flags & libc::FD_CLOEXEC != 0);
     let helper = Helper::new("fds");
     let (_, without) = helper.output(&[], false);
-    let (_, with) = helper.output(&[(3, hold.as_fd())], false);
+    let (_, with) = helper.output(&[(hold.at, hold.fd.as_fd())], false);
     let has3 = |lines: &[String]| lines.iter().any(|l| l.starts_with("fd3 "));
     println!("helper: without {} with {}", has3(&without), has3(&with));
     assert!(shield_inherited_hold().is_none(), "shielded twice");

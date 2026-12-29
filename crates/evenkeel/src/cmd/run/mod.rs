@@ -36,7 +36,9 @@ use evenkeel_core::spec::{Pid, ProcRoot, Request, WallNs};
 use evenkeel_core::store::Store;
 use evenkeel_core::telemetry::{Event, Fields};
 use evenkeel_sys::event::EventLoop;
-use evenkeel_sys::spawn::{Child, shield_inherited_hold, stdin_is_foreground_terminal};
+use evenkeel_sys::spawn::{
+    Child, free_hold_fd, shield_inherited_hold, stdin_is_foreground_terminal,
+};
 
 use crate::cli::{OnTimeout, RunOpts};
 use crate::exit::{ExitStatus, Io};
@@ -64,7 +66,7 @@ const SHADOW_BOUND: Duration = Duration::from_secs(3);
 /// ends the wait exits 128 and its number; a state error without `--strict` runs the command
 /// outside the budget.
 pub fn run(opts: &RunOpts, io: &mut Io) -> ExitStatus {
-    let mut at3 = shield_inherited_hold();
+    let mut kept = shield_inherited_hold();
     let began = RealClock.now().mono;
     let (marker, env): (Vec<_>, Vec<_>) = std::env::vars_os().partition(|(k, _)| k == STARTED);
     let started = marker.into_iter().map(|(_, v)| v.into()).next_back();
@@ -78,12 +80,13 @@ pub fn run(opts: &RunOpts, io: &mut Io) -> ExitStatus {
     };
     let nested = decide_nested(&env, &mut Sampler::new(), seen.as_ref());
     if let Nested::Own { .. } = nested {
-        nested::close_inherited(&mut at3);
+        nested::close_inherited(&mut kept);
     }
     let mut launch = Launch {
         argv: &opts.argv,
         oom: !asked.no_restart && opts.restart != Some(false),
-        kept: at3.as_ref().map(AsFd::as_fd),
+        hold_at: free_hold_fd(kept.as_ref().map(|k| k.at)),
+        kept: kept.as_ref().map(|k| (k.at, k.fd.as_fd())),
         passes: matches!(nested, Nested::PassThrough { .. }),
         stoppable: asked.stoppable,
         events,
@@ -196,7 +199,7 @@ fn kept(
     status
 }
 
-/// Runs the command inside the grant of `engine`, its hold at 3, with the tick of the run
+/// Runs the command inside the grant of `engine`, with the tick of the run
 /// `asked` with `opts` after `stops` memory stops, releases the grant and records the attempt in
 /// `rec`, and returns how the command ended. A release that finds the hold's name no longer names
 /// its file has written nothing into the state directory as it now exists, and neither does the
@@ -211,7 +214,8 @@ pub(super) fn run_granted(
     (rec, stops): (&mut Record<'_>, usize),
 ) -> Ended {
     Spare::beside(&engine.paths().state_dir).queue_works();
-    let env = child_env(Some(&grant.name), None, rec.on(), inherited);
+    let hold = Some((&grant.name, launch.hold_at));
+    let env = child_env(hold, None, rec.on(), inherited);
     let emit = &mut |e, f: Fields| rec.emit(e, &f);
     let attempt = Attempt {
         engine,
@@ -264,8 +268,8 @@ pub(super) fn run_granted(
     e
 }
 
-/// Starts the command of `launch` with the environment `env` and `hold` at its descriptor 3, else
-/// the inherited descriptor 3 the run kept, with `attempt`, a granted run's, its tick every second
+/// Starts the command of `launch` with the environment `env`, the inherited descriptor the run
+/// kept and `hold`, with `attempt`, a granted run's, its tick every second
 /// while the command runs, or with `live`, a run's outside the budget, its `live` event every 30 s,
 /// and returns how the command ended: its own status, or 127, 126 or 70, said, for a command that
 /// did not start. A signal that arrived before the start ends the run with 128 and its number, the
@@ -294,7 +298,7 @@ pub(super) fn start_ticking(
     };
     // The kernel's clock, unshifted: the tree is found by the start time the kernel lists.
     let (started, at) = (WallNs(evenkeel_sys::host::wall_ns()), RealClock.now().mono);
-    let child = match child::start(launch, env, hold.or(launch.kept), place) {
+    let child = match child::start(launch, env, hold, place) {
         Ok(child) => child,
         Err(e) => {
             return ended(io.err(&e.notice).map_or_else(|s| s, |()| e.status));

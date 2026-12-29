@@ -117,8 +117,8 @@ impl Scratch {
         holds.into_iter().flatten().count()
     }
 
-    /// Publishes a hold of 1 MiB labelled `label`, as another client's grant owned by this test
-    /// process until the lock goes: its name and its lock.
+    /// Publishes a hold of 1 MiB labelled `label`, as the grant of the run [`other`] that lasts until
+    /// the lock goes: its name and its lock.
     pub fn publish_hold(&self, label: &[u8]) -> (HoldName, HoldLock) {
         self.publish_hold_of(label, 0)
     }
@@ -126,7 +126,7 @@ impl Scratch {
     /// [`Scratch::publish_hold`] with the label's typical run time, in seconds; 0 is unknown.
     pub fn publish_hold_of(&self, label: &[u8], typical_s: u64) -> (HoldName, HoldLock) {
         let store = self.store();
-        let (now, pid) = (store.now_ns(), std::process::id());
+        let (now, pid) = (store.now_ns(), other());
         let name = HoldName::new(
             now,
             Pid::new(pid.into()).unwrap(),
@@ -143,6 +143,16 @@ impl Scratch {
         let sec = store.enter(BOUND).ok().unwrap();
         sec.publish_hold(&body).ok().unwrap()
     }
+}
+
+/// The pid of a process that is above no run these tests start, unlike this one, inside whose hold
+/// they would be: it ends with this process, whose end of its stdin it reads.
+pub fn other() -> u32 {
+    use std::process::{Child, Command, Stdio};
+    static OTHER: std::sync::OnceLock<Child> = std::sync::OnceLock::new();
+    let mut cat = Command::new("cat");
+    let cat = cat.stdin(Stdio::piped()).stdout(Stdio::null());
+    OTHER.get_or_init(|| cat.spawn().unwrap()).id()
 }
 
 impl Drop for Scratch {

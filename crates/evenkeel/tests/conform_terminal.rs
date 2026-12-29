@@ -34,10 +34,12 @@ const QUIT: &str = "\x1c";
 
 /// The command of these runs: a shell that adds each signal it gets to `$0.signals`, writes its
 /// process id to `$0.pid` and ends once `$0.release` is there or its directory is gone; SIGHUP ends
-/// it once it is added, and so does any signal that finds `$0.last` there. What it sleeps in has no
-/// copy of the hold, so that the hold goes with the shell. The `/bin/sh` of macOS drops a SIGINT that
-/// comes while it handles another signal: a test sends SIGINT before all others.
+/// it once it is added, and so does any signal that finds `$0.last` there. It lets go of its copy of
+/// the hold first, which a program it is just starting would keep for a moment after a signal ended
+/// them all. The `/bin/sh` of macOS drops a SIGINT that comes while it handles another signal: a test
+/// sends SIGINT before all others.
 const LOGGING: &str = r#"
+eval "exec ${EVENKEEL_HOLD_FD:-3}<&-"
 got() {
     end=
     if [ $1 = HUP ] || [ -e "$0.last" ]; then end=now; fi
@@ -46,7 +48,7 @@ got() {
 }
 for s in INT QUIT TERM HUP; do trap "got $s" $s; done
 echo $$ > "$0.new"; mv "$0.new" "$0.pid"
-while [ ! -e "$0.release" ] && [ -d "${0%/*}" ]; do sleep 1 3<&- & wait $!; done
+while [ ! -e "$0.release" ] && [ -d "${0%/*}" ]; do sleep 1 & wait $!; done
 "#;
 
 /// What the shell of [`at_a_shell`] prints when it takes the next line.

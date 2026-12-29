@@ -11,7 +11,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use evenkeel_sys::fs::{Dir, OpenHow, real_uid, try_lock_exclusive, write_once};
+use evenkeel_sys::fs::{Dir, OpenHow, real_uid, write_once};
 
 use crate::spec::{Label, WallNs};
 
@@ -48,7 +48,7 @@ impl Spare {
     /// opened for reading only, so that a sandbox that may not write here can still take it.
     pub fn try_lock(&self) -> io::Result<Option<Held>> {
         let file = self.open(LOCK, false)?;
-        let taken = try_lock_exclusive(file.as_fd())?;
+        let taken = crate::store::try_lock(file.as_fd())?;
         Ok(taken.then_some(Held(file)))
     }
 
