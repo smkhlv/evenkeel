@@ -9,6 +9,7 @@ pub mod daemons;
 pub mod docker;
 pub mod engine;
 pub mod errors;
+pub mod free;
 pub mod hooks;
 pub mod learn;
 pub mod memsample;

@@ -6,6 +6,9 @@ local -a commands
 commands=(
   'run:run a command inside the budget'
   'status:show the budget, its holders and its queue'
+  'estimate:say how long a command takes and when it would start, and run nothing'
+  'runs:show the latest runs, and why the slow ones were slow'
+  'free:show what holds memory and could give it back, and stop nothing'
   'cancel:cancel a waiting request'
   'start:start a waiting request now, out of turn'
   'move:change the place of a waiting request in the queue'
@@ -18,6 +21,7 @@ commands=(
   'mode:switch this machine between deciding and only recording'
   'setup:print, or with --apply run, what installs the hook for the agents found'
   'hook:put heavy commands into the queue for the hook of a coding agent'
+  'mcp:answer the questions of a coding agent over the Model Context Protocol'
   'doctor:check the state directory and the configuration'
   'stats:show what the recent runs of each label used'
   'report:summarize the runs, waits and memory stops of the last days'
@@ -56,6 +60,24 @@ case $cmd in
     _arguments \
       '--json[print JSON]' \
       '--docker[read the VM of Docker Desktop and its running containers]'
+    ;;
+  estimate)
+    _arguments -S \
+      '--label=[a name for the request]:label:' \
+      '*--lock=[something only one command may use at a time, such as phone]:name:' \
+      '--mem=[memory the command needs, such as 3G or 768M]:size:' \
+      '--json[print JSON]' \
+      '1:command:_command_names -e' \
+      '*::arguments:_normal'
+    ;;
+  runs)
+    _arguments \
+      '--label=[show the runs of this label only]:label:' \
+      '--last=[how many runs, 10 by default]:number:' \
+      '--json[print JSON]'
+    ;;
+  free)
+    _arguments '--json[print JSON]'
     ;;
   cancel)
     _arguments '--label=[cancel the waiting requests of this label]:label:'

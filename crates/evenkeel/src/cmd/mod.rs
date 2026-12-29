@@ -1,7 +1,10 @@
 pub mod cancel;
 pub mod doctor;
+pub mod estimate;
+pub mod free;
 pub mod hook;
 pub mod learn;
+pub mod mcp;
 pub mod memory;
 pub mod mode;
 pub mod move_;
@@ -9,6 +12,7 @@ pub mod quiet;
 pub mod replay;
 pub mod report;
 pub mod run;
+pub mod runs;
 pub mod setup;
 pub mod start;
 pub mod stats;

@@ -270,7 +270,8 @@ fn a_process_left_behind_keeps_no_slot_and_no_lock() {
 
 /// Once there is a model, the words of a command say whether it is light and how long it will take,
 /// where the history of its label has quick and long runs as one. The first run that ends learns from
-/// the log by itself. Mutations: no `learn` at a run's end; `light` that never asks the model.
+/// the log by itself. Mutations: no `learn` at a run's end; `light` that never asks the model; the
+/// model asked about a label it has seen no run of.
 #[test]
 fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
     let s = scratch("model", "rule = \"slots\"");
@@ -320,4 +321,21 @@ fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
     assert!(light && typical_s < 20, "{light} {typical_s}");
     let (light, typical_s) = start("full");
     assert!(!light && typical_s > 200, "{light} {typical_s}");
+    // What it says to whoever asks first: nothing of a label it has seen no run of.
+    let estimate = |label: &str| {
+        let mut cmd = s.command();
+        cmd.args(["estimate", "--json", "--label", label, "--"]);
+        let out = cmd.args(argv("quick")).current_dir(&s.0).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let known = estimate("t");
+    assert_eq!(
+        (&known["light"], known["ran_s"].as_u64() < Some(20)),
+        (&true.into(), true)
+    );
+    let other = estimate("u");
+    assert_eq!(
+        (&other["light"], &other["ran_s"]),
+        (&false.into(), &Value::Null)
+    );
 }

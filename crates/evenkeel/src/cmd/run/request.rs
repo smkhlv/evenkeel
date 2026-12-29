@@ -53,7 +53,8 @@ pub struct Asked {
 /// (`--mem`, else the needs file's `mem` for the label, else what the label's last counted runs
 /// in `store` needed, else 1 MiB for a container client, else the machine's cold start), the
 /// label's typical run time, its locks (`--lock` and the needs file's), and under the slots rule
-/// whether it is light; there the model says that and the run time, once there is one. It writes nothing: `paths` and `store` are `None` where the state directory
+/// whether it is light; there the model says that and the run time, once there is one and the label
+/// has a run behind it. It writes nothing: `paths` and `store` are `None` where the state directory
 /// cannot be located or read. A needs file that cannot be read, or a label entry that does not
 /// parse, is one notice and no entry; more locks than a run may ask for leave out the file's.
 pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io: &mut Io) -> Asked {
@@ -81,7 +82,8 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
     let rule = paths.and_then(|p| config::read(p).ok()).map(|c| c.rule);
     let light = match rule.unwrap_or_default() {
         Rule::Slots(s) => {
-            let store = store.filter(|_| labelled);
+            // Of a label with no run behind it a model tells the time of others.
+            let store = store.filter(|_| labelled && stats.runs > 0);
             let told = store.and_then(|s| foretold(s, &label, &opts.argv, &runs));
             typical_s = told.map_or(typical_s, |t| t.ran_s.ceil() as u64);
             runstats::light(&stats, told.and_then(|t| t.light), s.small)

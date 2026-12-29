@@ -19,7 +19,9 @@ use crate::engine::gate::{GateReason, calm_left, host_now};
 use crate::engine::reserve::{expected_wait, left_s, reserve, room};
 use crate::errors::{Op, StateError};
 use crate::memsample::Sampler;
-use crate::spec::{HoldName, HostNs, Locks, Mib, Pid, ProcRoot, TicketId, Untrusted, WallNs};
+use crate::spec::{
+    HoldName, HostNs, Locks, Mib, Pid, ProcRoot, Request, TicketId, Untrusted, WallNs,
+};
 use crate::state::{fresh, room_of};
 use crate::store::degraded::DegradedRecord;
 use crate::store::format::FormatState;
@@ -73,6 +75,30 @@ impl Snapshot {
             Rule::Slots(s) => Some((slots::taken(&self.live), s.heavy)),
             Rule::Memory => None,
         }
+    }
+
+    /// When a run that asked `req` now could expect to start, were every run to take its typical
+    /// time and the queue to decide: `None` when nothing says.
+    pub fn starts_in(&self, req: &Request) -> Option<Duration> {
+        if self.holds.iter().any(|h| h.quiet) {
+            return None;
+        }
+        let Rule::Slots(s) = self.rule else {
+            let room = self.mem.as_ref()?.room?;
+            let ahead = self.tickets.iter().any(|t| t.position != 0);
+            let calm = Duration::ZERO;
+            let wait = expected_wait(&self.live, req.need, room, self.now.wall, calm);
+            return wait.filter(|_| !ahead);
+        };
+        let last = slots::Asks {
+            live: true,
+            light: req.light,
+            locks: &req.locks,
+            typical_s: req.typical_s,
+        };
+        let queue = self.tickets.iter().map(slots::Asks::of);
+        let mut waits = slots::waits(s, &self.live, queue.chain([last]), self.now.wall);
+        waits.pop()?
     }
 
     /// The first of `locks` that a run has whose command has not exited, and that run's hold.
@@ -555,7 +581,8 @@ impl Engine {
         let mut tickets: Vec<TicketView> = tickets.collect();
         let rule = cfg.as_ref().map(|c| c.rule).unwrap_or_default();
         if let (Rule::Slots(s), true) = (rule, full) {
-            let waits = slots::waits(s, &live, &tickets, now.wall);
+            let queue = tickets.iter().map(slots::Asks::of);
+            let waits = slots::waits(s, &live, queue, now.wall);
             for (t, wait) in tickets.iter_mut().zip(waits) {
                 t.expected_wait = wait;
             }

@@ -34,6 +34,12 @@ pub enum Command {
     Setup(bool),
     /// `--try`'s command line.
     Hook(Option<String>),
+    Mcp,
+    /// What a run with these options could expect, and whether `--json` was given.
+    Estimate(RunOpts, bool),
+    Runs(RunsOpts),
+    /// `--json` given.
+    Free(bool),
     Stats(StatsOpts),
     Report(ReportOpts),
     /// `--json` given.
@@ -92,6 +98,14 @@ pub enum OnTimeout {
     #[default]
     Fail,
     Run,
+}
+
+/// `runs`: the latest `last` runs, of one label alone when it is given.
+#[derive(Debug, PartialEq)]
+pub struct RunsOpts {
+    pub label: Option<Label>,
+    pub last: u32,
+    pub json: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -179,7 +193,11 @@ commands:
   run      run a command inside the budget
   setup    print, and with --apply run, what installs the hook for the coding agents found
   hook     put heavy commands into the queue for the hook of a coding agent
+  mcp      answer a coding agent's questions over the Model Context Protocol
   status   show the budget, its holders and its queue
+  estimate say how long a command takes and when it would start, and run nothing
+  runs     show the latest runs, and why the slow ones were slow
+  free     show what holds memory and could give it back, and stop nothing
   cancel   cancel a waiting request
   start    start a waiting request now, out of turn
   move     change a waiting request's place in the queue
@@ -327,6 +345,32 @@ understand. The hook of Claude Code calls it (see setup).
 [hook] in config.toml lists commands of your own by their first words, such as
 heavy = [\"just ci\"] and light = [\"cargo check\"]. EVENKEEL_HOOK=off before a
 command keeps it out of the queue.";
+
+const MCP_USAGE: &str = "usage: evenkeel mcp
+
+Answers a coding agent over stdin and stdout, a JSON-RPC message a line, until
+stdin ends. Its tools are status, estimate, runs and free: each only reads.";
+
+const ESTIMATE_USAGE: &str =
+    "usage: evenkeel estimate [--label L] [--lock NAME]... [--mem SIZE] [--json] -- COMMAND...
+
+Says how long COMMAND takes and how much memory it reaches, going by its past
+runs, whether it takes a slot, and when it would start if it were run now. It
+runs nothing. The options are run's.";
+
+const RUNS_USAGE: &str = "usage: evenkeel runs [--label L] [--last N] [--json]
+
+Shows the last N recorded runs (default 10), the newest first: how long each ran
+and waited, its exit status and its memory. A run is slow when it took three times
+as long as the middle one of the last ten like it, and two minutes more; it says
+why: more to do, heavy runs or other programs beside it, or a machine short of
+memory.";
+
+const FREE_USAGE: &str = "usage: evenkeel free [--json]
+
+Lists what holds memory and could give it back: build daemons nobody works with,
+booted simulators, and the largest programs, with how to stop each. It stops
+nothing.";
 
 const STATS_USAGE: &str = "usage: evenkeel stats [--label LABEL] [--json] | --fit
 
@@ -506,6 +550,40 @@ fn command(a: &mut Args) -> Result<Command, Stop> {
             a.none(&g, "hook: unexpected arguments")?;
             let line = |t: &OsStr| t.to_str().map(str::to_owned);
             Command::Hook(a.convert(&g, "try", line, "want a command line")?)
+        }
+        "mcp" => {
+            let g = a.given(MCP_USAGE, "", false)?;
+            a.none(&g, "mcp takes no arguments")?;
+            Command::Mcp
+        }
+        "estimate" => {
+            let g = a.given(ESTIMATE_USAGE, "label= lock= mem= json", true)?;
+            if g.operands.is_empty() {
+                return Err(a.fail("no command given"));
+            }
+            let opts = RunOpts {
+                mem: a.convert(&g, "mem", size, MEM)?,
+                label: a.label(&g)?.filter(|l| !l.as_bytes().is_empty()),
+                locks: a.locks(&g)?,
+                argv: g.operands.clone(),
+                ..RunOpts::default()
+            };
+            Command::Estimate(opts, g.flag("json"))
+        }
+        "runs" => {
+            let g = a.given(RUNS_USAGE, "label= last= json", false)?;
+            a.none(&g, "runs: unexpected arguments")?;
+            let last = a.convert(&g, "last", last, "want 1 to 100000")?;
+            Command::Runs(RunsOpts {
+                label: a.label(&g)?.filter(|l| !l.as_bytes().is_empty()),
+                last: last.unwrap_or(10),
+                json: g.flag("json"),
+            })
+        }
+        "free" => {
+            let g = a.given(FREE_USAGE, "json", false)?;
+            a.none(&g, "free: unexpected arguments")?;
+            Command::Free(g.flag("json"))
         }
         "stats" => {
             let g = a.given(STATS_USAGE, "label= json fit", false)?;
@@ -738,6 +816,10 @@ fn days(v: &OsStr) -> Option<u32> {
     parse_digits(v.as_encoded_bytes()).filter(|d| (1..=MAX_REPORT_DAYS).contains(d))
 }
 
+fn last(v: &OsStr) -> Option<u32> {
+    parse_digits(v.as_encoded_bytes()).filter(|n| (1..=100_000).contains(n))
+}
+
 /// A whole percent from 0 to 100 written with its sign, such as `20%`.
 fn percent(v: &OsStr) -> Option<u8> {
     let digits = v.as_encoded_bytes().strip_suffix(b"%")?;
@@ -857,6 +939,13 @@ pub mod tests {
             C::Doctor(o) => format!("{o:?}"),
             C::Setup(apply) => format!("setup apply={apply}"),
             C::Hook(line) => format!("hook {line:?}"),
+            C::Mcp => "mcp".to_owned(),
+            C::Estimate(o, json) => format!(
+                "estimate {:?} {:?} {:?} {:?} json={json}",
+                o.label, o.locks, o.mem, o.argv
+            ),
+            C::Runs(o) => format!("{o:?}"),
+            C::Free(json) => format!("free json={json}"),
             C::Stats(o) => format!("{o:?}"),
             C::Report(o) => format!("{o:?}"),
             C::Replay(json) => format!("replay json={json}"),
@@ -915,6 +1004,12 @@ pub mod tests {
         setup --apply => setup apply=true
         hook => hook None
         hook --try x => hook Some("x")
+        mcp => mcp
+        estimate --mem 3G --label=b --lock phone --json make --json => estimate Some(Label([98])) Locks(["phone"]) Some(Mib(3072)) ["make", "--json"] json=true
+        estimate -- make => estimate None Locks([]) None ["make"] json=false
+        runs => RunsOpts { label: None, last: 10, json: false }
+        runs --label b --last=3 --json => RunsOpts { label: Some(Label([98])), last: 3, json: true }
+        free --json => free json=true
         stats --label b --json => StatsOpts { label: Some(Label([98])), json: true, fit: false }
         stats --label= => StatsOpts { label: None, json: false, fit: false }
         stats --fit => StatsOpts { label: None, json: false, fit: true }
@@ -987,6 +1082,11 @@ pub mod tests {
         run --lock Phone true => --lock Phone: want a name of a to z, 0 to 9, -, _ and ., such as phone, at most 4
         run --lock= true => --lock : want a name of a to z, 0 to 9, -, _ and ., such as phone, at most 4
         run --lock a,b,c --lock d,e true => --lock d,e: want a name of a to z, 0 to 9, -, _ and ., such as phone, at most 4
+        estimate --json => no command given
+        estimate --shadow -- make => invalid option '--shadow'
+        runs --last 0 => --last 0: want 1 to 100000
+        free x => free: unexpected arguments
+        mcp x => mcp takes no arguments
         stats --fit --json => --fit goes with no other option
         stats --fit --label b => --fit goes with no other option
         status extra => status: unexpected arguments

@@ -12,12 +12,12 @@ _evenkeel() {
 		prev=${COMP_WORDS[COMP_CWORD - 2]}
 	fi
 	if ((COMP_CWORD == 1)); then
-		opts='run status cancel start move quiet no-stop trim stop watch memory mode setup hook doctor stats report replay learn version'
+		opts='run status estimate runs free cancel start move quiet no-stop trim stop watch memory mode setup hook mcp doctor stats report replay learn version'
 		COMPREPLY=($(compgen -W "$opts" -- "$cur"))
 		return
 	fi
-	# After run's --, the command it runs completes as itself.
-	if [[ $cmd == run ]]; then
+	# After the -- of run and estimate, the command completes as itself.
+	if [[ $cmd == run || $cmd == estimate ]]; then
 		for ((i = 2; i < COMP_CWORD; i++)); do
 			[[ ${COMP_WORDS[i]} == -- ]] || continue
 			if declare -F _command_offset >/dev/null; then
@@ -31,11 +31,14 @@ _evenkeel() {
 	case $prev in
 	--restart) opts='yes no' ;;
 	--on-timeout) opts='run fail' ;;
-	--mem | --label | --lock | --queued | --timeout | --to | --days | --before | --after) return ;;
+	--mem | --label | --lock | --queued | --timeout | --to | --days | --last | --before | --after) return ;;
 	*)
 		case $cmd in
 		run) opts='--label --lock --mem --restart --shadow --queued --timeout --on-timeout --no-wait --strict --' ;;
 		status) opts='--json --docker' ;;
+		estimate) opts='--label --lock --mem --json --' ;;
+		runs) opts='--label --last --json' ;;
+		free) opts='--json' ;;
 		cancel) opts='--label' ;;
 		move) opts='--label --first --last --before --after' ;;
 		quiet | no-stop) opts='--off' ;;

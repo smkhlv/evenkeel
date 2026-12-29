@@ -88,13 +88,34 @@ pub(super) fn attempt(
     Decision::Admit(how, None)
 }
 
-/// When each of the live `tickets`, in queue order, can expect to start at `now` under the slots
-/// `s`, if every run takes its typical time: `None` where nothing says when a slot, or its lock,
-/// comes free. A dead ticket has none.
-pub fn waits(
+/// What a run in the queue waits by.
+pub struct Asks<'a> {
+    /// Somebody still waits with its ticket.
+    pub live: bool,
+    pub light: bool,
+    pub locks: &'a Locks,
+    /// 0 where nothing says.
+    pub typical_s: u64,
+}
+
+impl Asks<'_> {
+    pub fn of(t: &TicketView) -> Asks<'_> {
+        Asks {
+            live: t.position != 0,
+            light: t.light,
+            locks: &t.locks,
+            typical_s: t.typical_s.unwrap_or(0),
+        }
+    }
+}
+
+/// When each of the live runs of `queue`, in its order, can expect to start at `now` under the
+/// slots `s`, if every run takes its typical time: `None` where nothing says when a slot, or its
+/// lock, comes free. A dead one has none.
+pub fn waits<'a>(
     s: Slots,
     live: &[LiveHold],
-    tickets: &[TicketView],
+    queue: impl Iterator<Item = Asks<'a>>,
     now: WallNs,
 ) -> Vec<Option<Duration>> {
     let known = |typical: u64, left: u64| (typical > 0).then_some(left);
@@ -105,8 +126,8 @@ pub fn waits(
         .map(|b| b.and_then(|b| known(b.typical_s, left_s(b, now))))
         .collect();
     let slots = usize::try_from(s.heavy).unwrap_or(usize::MAX);
-    let wait = |t: &TicketView| {
-        if t.position == 0 {
+    let wait = |t: Asks<'_>| {
+        if !t.live {
             return None;
         }
         let mut start = Some(0);
@@ -128,12 +149,12 @@ pub fn waits(
                 ends.swap_remove(i);
                 start = start.map(|s| s.max(end));
             }
-            let typical = t.typical_s.unwrap_or(0);
+            let typical = t.typical_s;
             ends.push(start.and_then(|s| known(typical, s.saturating_add(typical))));
         }
         start.map(Duration::from_secs)
     };
-    tickets.iter().map(wait).collect()
+    queue.map(wait).collect()
 }
 
 fn max((a, b): (u64, u64)) -> u64 {

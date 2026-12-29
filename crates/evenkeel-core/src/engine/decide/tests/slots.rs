@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::config::Slots;
-use crate::engine::decide::slots::{held_lock, taken, waits};
+use crate::engine::decide::slots::{Asks, held_lock, taken, waits};
 use crate::engine::gate::GateReason;
 
 const TWO: Slots = Slots {
@@ -276,7 +276,7 @@ fn when_each_waiting_run_can_expect_to_start() {
     let known = |typical, ran| holding(1, typical, ran);
     let t = |n, typical| with(n, |t| t.typical_s = Some(typical).filter(|&s| s > 0));
     let secs = |live: &[LiveHold], tickets: &[TicketView]| {
-        let got = waits(TWO, live, tickets, NOW);
+        let got = waits(TWO, live, tickets.iter().map(Asks::of), NOW);
         got.iter()
             .map(|w| w.map(|w| w.as_secs()))
             .collect::<Vec<_>>()
@@ -307,4 +307,36 @@ fn when_each_waiting_run_can_expect_to_start() {
     let waits_for = with(1, |t| t.locks = locks("phone"));
     let dead = with(2, |t| t.position = 0);
     assert_eq!(secs(&[phone], &[waits_for, dead]), [Some(30), None]);
+}
+
+/// A run that is only asked about stands behind the whole queue: a heavy one waits for the slots
+/// the queue leaves, a light one for its lock alone, and a quiet window lets nobody say. Under the
+/// memory rule it starts at once where it fits and nobody waits. Mutations: put it before the queue;
+/// forget its locks.
+#[test]
+fn when_a_run_that_is_only_asked_about_would_start() {
+    let known = |typical, ran| holding(1, typical, ran);
+    let secs = |s: &Snapshot, change: &dyn Fn(&mut Request)| {
+        let mut req = observer(9, 1, 0).request;
+        change(&mut req);
+        s.starts_in(&req).map(|d| d.as_secs())
+    };
+    let heavy = |_: &mut Request| {};
+    let light = |r: &mut Request| r.light = true;
+    let queued = with(1, |t| t.typical_s = Some(50));
+    let full = slots(TWO, vec![queued], vec![known(140, 40), known(60, 20)]);
+    assert_eq!(secs(&full, &heavy), Some(90));
+    assert_eq!(secs(&full, &light), Some(0));
+    let phone = hold(|b| {
+        (b.locks, b.typical_s, b.light) = (locks("phone"), 30, true);
+        b.start_ns = NOW;
+    });
+    let mut held = slots(TWO, vec![], vec![phone]);
+    assert_eq!(secs(&held, &heavy), Some(0));
+    assert_eq!(secs(&held, &|r| r.locks = locks("phone")), Some(30));
+    held.holds[0].quiet = true;
+    assert_eq!(secs(&held, &light), None);
+    let memory = |tickets| snap(capped(512), tickets, vec![], 0);
+    assert_eq!(secs(&memory(vec![]), &heavy), Some(0));
+    assert_eq!(secs(&memory(vec![ticket(1, 1, 0)]), &heavy), None);
 }

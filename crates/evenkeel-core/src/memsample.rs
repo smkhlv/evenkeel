@@ -301,8 +301,8 @@ impl Sampler {
 
 /// What the kernel answers of a process's main class, asked once, and of its connections. A process
 /// that cannot be read is no daemon and has no connection.
-struct Kernel<'a> {
-    kinds: &'a mut HashMap<(i32, i64), Option<Kind>>,
+pub(crate) struct Kernel<'a> {
+    pub(crate) kinds: &'a mut HashMap<(i32, i64), Option<Kind>>,
 }
 
 impl daemons::Ask for Kernel<'_> {

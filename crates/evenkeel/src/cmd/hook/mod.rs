@@ -50,7 +50,7 @@ pub fn run(line: Option<&str>, io: &mut Io) -> ExitStatus {
     };
     let hook = Hook {
         own: config::paths().map(|p| Own::read(&p)).unwrap_or_default(),
-        path: std::env::var_os("PATH").map_or(Vec::new(), |p| std::env::split_paths(&p).collect()),
+        path: path(),
         me: std::env::current_exe().unwrap_or_default(),
         rules: &|| Rules::of(project().as_deref()),
     };
@@ -63,6 +63,41 @@ pub fn run(line: Option<&str>, io: &mut Io) -> ExitStatus {
         Some(answer) => said(io, &answer.to_string()),
         None => ExitStatus::Ok,
     }
+}
+
+/// The folders programs are found in.
+fn path() -> Vec<PathBuf> {
+    std::env::var_os("PATH").map_or(Vec::new(), |p| std::env::split_paths(&p).collect())
+}
+
+/// Commands of the shell itself that come before the one a line is for.
+const BEFORE: [&str; 8] = [
+    "cd", "pushd", "export", "set", "source", ".", "echo", "true",
+];
+
+/// The words of the command that a question about the command line `line` is about, as they are
+/// written but for the quotes: its first heavy one, else its first that does more than prepare for
+/// another.
+pub fn command_of(line: &str, paths: Option<&config::Paths>) -> Option<Vec<String>> {
+    let hook = Hook {
+        own: paths.map(Own::read).unwrap_or_default(),
+        path: path(),
+        me: PathBuf::new(),
+        rules: &|| Rules::of(None),
+    };
+    let texts = |words: &[Word]| words.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+    // What the shell reader does not follow is still a command to ask about.
+    let Some(commands) = shell::commands(line) else {
+        let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        return Some(words).filter(|w| !w.is_empty());
+    };
+    let heavy = commands.iter().find_map(|c| {
+        let place = hook.place(line, c)?;
+        c.get(place.program..).map(texts)
+    });
+    let prepares = |c: &[Word]| c.first().is_some_and(|w| BEFORE.contains(&w.text.as_str()));
+    let own = || commands.iter().find(|c| !prepares(c)).or(commands.first());
+    heavy.or_else(|| own().map(|c| texts(c)))
 }
 
 /// What the answer to one command rests on.
@@ -264,6 +299,20 @@ mod tests {
             };
             (Tools(dir), hook)
         }
+    }
+
+    /// A question about a command line is about its first heavy command, else its first after
+    /// what prepares for it; one the shell reader does not follow is taken word by word. Mutation:
+    /// take the first command always.
+    #[test]
+    fn which_command_a_question_is_about() {
+        let of = |line: &str| command_of(line, None).map(|w| w.join("|"));
+        let heavy = "cd core && RUST_LOG=x nice /opt/bin/cargo test -p 'a b' 2>&1 | tail -5";
+        assert_eq!(of(heavy).as_deref(), Some("/opt/bin/cargo|test|-p|a b"));
+        assert_eq!(of("cd a && ls -la; pwd").as_deref(), Some("ls|-la"));
+        assert_eq!(of("cd a").as_deref(), Some("cd|a"));
+        assert_eq!(of("make 'unfinished").as_deref(), Some("make|'unfinished"));
+        assert_eq!((of(""), of("  ")), (None, None));
     }
 
     impl Drop for Tools {

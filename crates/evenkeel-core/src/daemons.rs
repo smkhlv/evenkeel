@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use evenkeel_sys::proc::ProcEntry;
+use serde::Serialize;
 
 use crate::memsample::{children, descendants, name};
 
@@ -21,7 +22,8 @@ pub const MAIN_CLASSES: [&str; 2] = [
 ];
 
 /// A daemon evenkeel knows, in the order of [`MAIN_CLASSES`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Serves one build at a time.
     Gradle,
@@ -127,6 +129,63 @@ pub fn linked(procs: &[ProcEntry], tree: &[i32], ask: &mut dyn Ask) -> Vec<Linke
         })
     };
     reached.iter().filter_map(of).collect()
+}
+
+/// The daemons of the user `uid` in `procs` that nobody works with: no process outside a daemon is
+/// connected to one of its own, nor, for a Kotlin daemon, to that of a Gradle daemon it serves. Each
+/// comes with its processes, sorted, as [`linked`] tells them.
+pub fn idle(procs: &[ProcEntry], uid: u32, ask: &mut dyn Ask) -> Vec<Linked> {
+    let java = procs.iter().filter(|p| name(p) == PROGRAM);
+    let daemons: Vec<(&ProcEntry, Kind)> = java
+        .filter(|p| of_user(p, uid))
+        .filter_map(|p| Some((p, ask.kind(p)?)))
+        .collect();
+    let mut children = children(procs);
+    let known = |pid: &i32| daemons.iter().any(|(p, _)| p.pid == *pid);
+    children
+        .values_mut()
+        .for_each(|c| c.retain(|pid| !known(pid)));
+    // Whose end of a connection each pair of ports is, and with every daemon its own ends.
+    let mut whose = HashMap::new();
+    let mut all = Vec::new();
+    for (i, (p, kind)) in daemons.iter().enumerate() {
+        let pids = descendants(p.pid, &children);
+        let ends: Vec<(u16, u16)> = pids.iter().flat_map(|&pid| ask.links(pid)).collect();
+        whose.extend(ends.iter().map(|&end| (end, i)));
+        all.push((*kind, p.pid, pids, ends));
+    }
+    let peer = |&(own, theirs): &(u16, u16)| whose.get(&(theirs, own)).copied();
+    let client = |ends: &[(u16, u16)]| ends.iter().any(|end| peer(end).is_none());
+    let builds: Vec<bool> = all
+        .iter()
+        .map(|(kind, .., ends)| *kind == Kind::Gradle && client(ends))
+        .collect();
+    let serves = |ends: &[(u16, u16)]| {
+        let mut peers = ends.iter().filter_map(peer);
+        peers.any(|i| builds.get(i) == Some(&true))
+    };
+    let idle = all
+        .into_iter()
+        .filter(|(kind, _, _, ends)| !client(ends) && (*kind == Kind::Gradle || !serves(ends)));
+    let of = |(kind, pid, pids, _)| Linked {
+        kind,
+        pid,
+        pids,
+        shared: false,
+    };
+    idle.map(of).collect()
+}
+
+/// Whether `p` runs as the user `uid`.
+#[cfg(target_os = "macos")]
+fn of_user(p: &ProcEntry, uid: u32) -> bool {
+    p.uid == uid
+}
+
+/// Linux's listing names no user, and no connection is read there.
+#[cfg(not(target_os = "macos"))]
+fn of_user(_: &ProcEntry, _: u32) -> bool {
+    false
 }
 
 /// Whether both processes run as one user.
@@ -293,6 +352,45 @@ mod tests {
     fn the_commands_own_processes_are_not_the_daemons() {
         let (got, _) = found(&[10, 11], |rows| row(rows, 10).1 = 20);
         assert_eq!(got[0], daemon(Kind::Gradle, &[20, 21], false));
+    }
+
+    /// A daemon is idle when nobody is connected to it but its own processes and other daemons; a
+    /// Kotlin daemon also only while no Gradle daemon it serves works for someone. Mutations: count a
+    /// worker's connection to its own daemon as a client's, and 20 is none; ask only the Kotlin
+    /// daemon's own peers, and 50 is idle beside a build; drop the user test, and 40 counts.
+    #[test]
+    fn who_is_idle() {
+        let idle = |edit: &dyn Fn(&mut Vec<Row>)| {
+            let mut rows = TABLE.to_vec();
+            edit(&mut rows);
+            let procs: Vec<_> = rows.iter().map(entry).collect();
+            let asked = Vec::new();
+            let got = idle(&procs, ME, &mut Table { rows, asked });
+            got.into_iter().map(|d| (d.pid, d.pids)).collect::<Vec<_>>()
+        };
+        // Both builds go on: only the Kotlin daemon without a connection is idle.
+        assert_eq!(idle(&|_| {}), [(51, vec![51])]);
+        // The run's build is over, its worker still connected to its daemon; the other one goes on.
+        let over = |rows: &mut Vec<Row>| {
+            rows.retain(|r| ![11, 60].contains(&r.0));
+            row(rows, 20).5 = &[(2050, 5000), (2060, 5060), (2080, 2180)];
+            row(rows, 21).5 = &[(2100, 5000), (2180, 2080)];
+        };
+        assert_eq!(idle(&over), [(20, vec![20, 21]), (51, vec![51])]);
+        // Then that one is over too.
+        let both = |rows: &mut Vec<Row>| {
+            over(rows);
+            rows.retain(|r| r.0 != 31);
+            row(rows, 40).5 = &[(4050, 5000)];
+        };
+        assert_eq!(idle(&both).len(), 4);
+        let anothers = |rows: &mut Vec<Row>| {
+            both(rows);
+            row(rows, 40).3 = 502;
+            row(rows, 50).5 = &[(5000, 2050), (5000, 2100), (5060, 2060)];
+        };
+        let pids: Vec<i32> = idle(&anothers).iter().map(|d| d.0).collect();
+        assert_eq!(pids, [20, 50, 51]);
     }
 
     #[test]
