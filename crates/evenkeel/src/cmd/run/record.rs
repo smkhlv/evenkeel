@@ -3,6 +3,7 @@
 //! (docs/telemetry.md), which a call site writes without asking whether the run records.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::time::Duration;
 
 use evenkeel_core::config;
@@ -26,6 +27,7 @@ use evenkeel_sys::signal::SIGKILL;
 use evenkeel_sys::spawn::Usage;
 use serde_json::json;
 
+use super::context::Seen;
 use super::tick::Measured;
 use crate::cli::{OnTimeout, RunOpts};
 use crate::exit::{ExitStatus, Io};
@@ -80,6 +82,8 @@ pub struct Record<'s> {
     t: Trace,
     /// The attempt's ticket was published: its wait has an end to write.
     queued: bool,
+    /// What its run-log line carries for learning.
+    seen: Seen,
 }
 
 /// Where an attempt's wait went since the last line that said so: seconds per reason, the reason
@@ -108,7 +112,18 @@ impl<'s> Record<'s> {
             waited: Duration::ZERO,
             t: Trace::default(),
             queued: false,
+            seen: Seen::default(),
         }
+    }
+
+    /// The run is one of `argv`, that waited `queued` in another queue: its run-log lines say so.
+    pub fn command(&mut self, argv: &[OsString], queued: Option<Duration>) {
+        self.seen = Seen::new(self.store, argv, queued);
+    }
+
+    /// What the queue would have done with the run, which is in shadow.
+    pub fn would(&mut self, what: &str) {
+        self.seen.would(what);
     }
 
     /// Whether the run records telemetry, which its command is told.
@@ -253,6 +268,11 @@ impl<'s> Record<'s> {
     /// The attempt was admitted with `g`, for `req`: its wait ends here.
     pub fn admitted(&mut self, engine: &Engine, g: &Grant<'_>, req: &Request) {
         self.waited = since(self.start.mono);
+        let read = engine.budget(|| RealClock.now()).ok();
+        // The room as admission counted it, before this run's own hold took its need.
+        let room = read.as_ref().and_then(|b| b.mem.as_ref()?.room);
+        let need = i64::try_from(req.need.0).unwrap_or(i64::MAX);
+        self.seen.started(room.map(|r| r.saturating_add(need)));
         if !self.on {
             return;
         }
@@ -262,7 +282,6 @@ impl<'s> Record<'s> {
             .with("reason_s", self.take())
             .with("last_reason", self.t.reason)
             .with("w_s", g.expected.map(|w| w.as_secs()));
-        let read = engine.budget(|| RealClock.now()).ok();
         let gate = match (g.how, &read) {
             (How::Idle, _) => "no_holds",
             (_, Some(b)) if !b.fresh => "stale",
@@ -356,6 +375,10 @@ impl<'s> Record<'s> {
             exit: i32::from(e.status.code()),
             fail_open: of.outside.as_ref().map(|o| o.0.clone()).unwrap_or_default(),
             container: m.is_some_and(|m| m.container),
+            ctx: self.seen.ended(
+                usage.map(|u| Duration::from_nanos(u.user_ns.saturating_add(u.sys_ns))),
+                m,
+            ),
         };
         if of.log {
             append(io, self.store, &rec);
@@ -412,7 +435,10 @@ fn line(r: &RunRecord) -> serde_json::Value {
         "stops": (r.stops > 0).then_some(r.stops), "exit": r.exit, "fail_open": r.fail_open,
         "container": r.container.then_some(true),
     });
-    if let Some(o) = v.as_object_mut() {
+    if let (Some(o), Ok(serde_json::Value::Object(ctx))) =
+        (v.as_object_mut(), serde_json::to_value(&r.ctx))
+    {
+        o.extend(ctx);
         o.retain(|_, x| !x.is_null());
     }
     v

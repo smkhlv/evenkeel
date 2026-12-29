@@ -2,6 +2,7 @@
 //! inside it.
 
 pub mod child;
+pub mod context;
 pub mod failopen;
 pub mod label;
 pub mod line;
@@ -35,10 +36,10 @@ use evenkeel_core::telemetry::{Event, Fields};
 use evenkeel_sys::event::EventLoop;
 use evenkeel_sys::spawn::{Child, shield_inherited_hold, stdin_is_foreground_terminal};
 
-use crate::cli::RunOpts;
+use crate::cli::{OnTimeout, RunOpts};
 use crate::exit::{ExitStatus, Io};
 use crate::support::{self, RealClock};
-use child::Launch;
+use child::{Launch, STARTED};
 use failopen::Outside;
 use record::{Ended, Of, Record};
 use request::{Asked, NeedSource};
@@ -49,6 +50,9 @@ const LISTING_EVERY: Duration = Duration::from_secs(1);
 /// The period of the `live` event of a run outside the budget, which no sample sees.
 const LIVE_EVERY: Duration = Duration::from_secs(30);
 
+/// The longest a run in shadow is kept from its command by evenkeel itself.
+const SHADOW_BOUND: Duration = Duration::from_secs(3);
+
 /// Runs `opts`. Its first act shields an inherited hold's descriptor, before anything can start
 /// a process. It builds the request reading what it needs of the state directory, and decides
 /// from its environment whether it runs inside another run's (PROTOCOL.md section 18). Otherwise
@@ -58,7 +62,8 @@ const LIVE_EVERY: Duration = Duration::from_secs(30);
 /// outside the budget.
 pub fn run(opts: &RunOpts, io: &mut Io) -> ExitStatus {
     let mut at3 = shield_inherited_hold();
-    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let (marker, env): (Vec<_>, Vec<_>) = std::env::vars_os().partition(|(k, _)| k == STARTED);
+    let started = marker.into_iter().map(|(_, v)| v.into()).next_back();
     let paths = config::paths().ok();
     let seen = paths.as_ref().map(|p| Store::open_read_only(&p.state_dir));
     let seen = seen.and_then(Result::ok).flatten();
@@ -77,6 +82,7 @@ pub fn run(opts: &RunOpts, io: &mut Io) -> ExitStatus {
         kept: at3.as_ref().map(AsFd::as_fd),
         same_group: matches!(nested, Nested::PassThrough { .. }),
         events,
+        started,
     };
     let req = &asked.request;
     let Nested::Own { miss } = nested else {
@@ -99,13 +105,27 @@ fn own(
         Ok(engine) => engine,
         Err(e) => return failed(io, launch, opts, e, (None, None), req, env),
     };
-    if let Some(e) = request::restart_missing(opts, asked) {
-        return io.err(&e.text()).map_or_else(|s| s, |()| ExitStatus::Usage);
+    if opts.shadow || engine.config().is_ok_and(|c| c.shadow) {
+        let opts = in_shadow(opts);
+        return restart::queued(io, launch, &engine, (asked, miss), &opts, env);
     }
     if let Some(Err(s)) = request::over(req, &engine).map(|l| io.err(&l)) {
         return s;
     }
     restart::queued(io, launch, &engine, (asked, miss), opts, env)
+}
+
+/// `opts` for a run in shadow: nothing refuses it, nothing stops it, and a queue that cannot be
+/// used keeps it for [`SHADOW_BOUND`] at most.
+fn in_shadow(opts: &RunOpts) -> RunOpts {
+    RunOpts {
+        shadow: true,
+        timeout: Some(SHADOW_BOUND),
+        on_timeout: OnTimeout::Run,
+        no_wait: false,
+        strict: false,
+        ..opts.clone()
+    }
 }
 
 /// A state error or another format `e` of the run of `req`: under `--strict` a refusal,
@@ -152,7 +172,7 @@ pub(super) fn run_granted(
         need: grant.need,
         argv: &opts.argv,
         pinned: matches!(asked.source, NeedSource::Flag | NeedSource::Pin),
-        stoppable: opts.restart == Some(true) && !asked.no_restart,
+        stoppable: asked.stoppable && !opts.shadow,
         stops: u64::try_from(stops).unwrap_or(u64::MAX),
         stats: &asked.stats,
         emit,

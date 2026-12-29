@@ -75,12 +75,14 @@ Every shared file, field, environment variable and transition of format 8, and w
 | start body | body | [7.16](#716-start-request) |
 | order body | body | [7.12](#712-order-override) |
 | run-log memory keys | field | [20](#20-run-log) |
+| run-log learning keys | field | [20.1](#201-what-a-model-learns-from) |
 | `typical_s` | field of the hold body | [7.4](#74-hold), [10.3](#103-waiting-and-election) |
 | `forced` | field of the hold body | [7.4](#74-hold), [13.4](#134-start-now) |
 | `EVENKEEL_HOLD` | environment | [17](#17-descriptor-and-environment-contract), [18](#18-nested-runs-pass-through) |
 | `EVENKEEL_UNBUDGETED` | environment | [14](#14-errors-fail-open-and-degraded-mode), [18](#18-nested-runs-pass-through) |
 | `EVENKEEL_TELEMETRY` | environment | [17](#17-descriptor-and-environment-contract), [18](#18-nested-runs-pass-through) |
 | `EVENKEEL_STATE_DIR` | environment | [4.1](#41-location) |
+| `EVENKEEL_STARTED` | environment | [17](#17-descriptor-and-environment-contract) |
 | enqueue | transition | [10.1](#101-enqueue), example [21.1](#211-enqueue) |
 | refresh | transition | [10.2](#102-refresh-and-stalled), example [21.2](#212-refresh) |
 | admission | transition | [12](#12-admission), example [21.3](#213-admission) |
@@ -92,6 +94,7 @@ Every shared file, field, environment variable and transition of format 8, and w
 | cancellation | transition | [13.1](#131-cancellation), example [21.4](#214-cancellation) |
 | withdrawal | transition | [13.2](#132-withdrawal), example [21.5](#215-withdrawal) |
 | start now | transition | [13.4](#134-start-now), example [21.11](#2111-start-now) |
+| run in shadow | transition | [13.5](#135-runs-in-shadow) |
 | move | transition | [13.3](#133-move) |
 | reconciliation | transition | [10.4](#104-reconciliation), example [21.6](#216-reconciliation) |
 | pass-through | transition | [18](#18-nested-runs-pass-through), example [21.7](#217-pass-through) |
@@ -246,7 +249,7 @@ config.toml      configuration (section 5.3); optional, present only under the o
 needs.toml       needs file (section 5.4); optional, present only under the override; never checked
 ```
 
-`log/` may also contain `runs.1.jsonl`. Each of
+`log/` may also contain `runs.1.jsonl` and `words.key` (section 7.10). Each of
 `queue/`, `holds/`, `cancel/`, `start/`, `order/`, `quiet/`, `nostop/` and `$S` itself may contain temporary files named `.tmp-<pid>-<seq>`
 (section 11). A client creates a directory of the layout when it first needs it, with mode `0700`;
 `EEXIST` is not an error, and the existing entry is checked as in section 4.2. Missing ancestors
@@ -273,7 +276,8 @@ client is live loses the reservations of its holds and is not supported. The CLI
 --reset` runs inside the admission section and checks that no holds or tickets exist that some
 process still locks; only then does it remove the entries of `queue/`, `holds/`, `cancel/`,
 `start/`, `order/`, `quiet/` and `nostop/` (a start request, an override and a mark name a waiting or running job, and none survives), strays and temporaries included, `gen`, `watch.json`, `trim.json`,
-`settings` (a reset returns the machine to the configuration's mode and a reserve of 0) and
+`settings` (a reset returns the machine to the configuration's mode, a reserve of 0 and a queue that
+decides) and
 `degraded`, and the four names an earlier format may have left, the `vmwait/` and `res/`
 directories, `yield.json` and `watch-mode`;
 then it writes `FORMAT` naming format 8. It keeps `admit.lock`, `config.toml`, `needs.toml`, `log/`
@@ -391,12 +395,15 @@ as the real configuration is, and is not checked as in section 4.2, also under t
 [needs."go test@proj"]
 mem = "3G"          # a size (section 5.2); the need, which learning never replaces
 
+[needs."gate:lint"]
+restart = true      # a stop round may list this label's runs (section 23.5)
+
 [needs."gate:docker"]
-no_restart = true   # a stop round never lists this label's runs (section 23.5)
+no_restart = true   # a stop round never lists this label's runs, whatever the run says
 ```
 
 Each key of `[needs]` is a label, matched exactly. An entry's `mem` is a size above
-0, and `no_restart` a boolean. A known key with another value makes the entry
+0, and `restart` and `no_restart` are booleans. A known key with another value makes the entry
 unreadable. A key the reader does not know is ignored. `mem` is the need of the command's own process tree on the
 host, a container command's included, which it makes an ordinary request (section 12.1); the memory
 its containers take inside Docker's VM is not counted.
@@ -407,12 +414,12 @@ A **container command** is one whose argv[0] has the basename `docker`, `docker-
 > **Implementation note.** The CLI takes a run's need from `--mem`, else the label's `mem`, else
 > the 90th percentile of the figures of the label's last 20 counted runs (section 20) rounded up to
 > a whole MiB and at least 1, else, for a container command, 1 MiB, else the cold start (section 5.1). A
-> run's `victim` (section 7.4) is true only when it was started with `--restart=yes` and its label
-> has no `no_restart = true`, which wins over the flag; `--restart=no` makes it false. A container
+> run's `victim` (section 7.4) is true only when somebody said its command is safe to stop and to run
+> again: the caller with `--restart=yes`, or the label's `restart = true` and no `--restart=no`. By
+> default nothing is stopped. The label's `no_restart = true` wins over both, and a container
 > command counts as `no_restart` however its need was settled, a pin included: a stop would kill the
-> client and leave its container running. The CLI requires `--restart` of every run that could be a
-> victim (its command gets a process group of its own and it is not `no_restart`), and accepts it
-> elsewhere, where `--restart=no` only keeps the run's `oom_score_adj` (section 17) and
+> client and leave its container running. Where a run could not be a victim anyway (in a terminal, in
+> shadow, outside the budget) `--restart=no` only keeps the run's `oom_score_adj` (section 17) and
 > `--restart=yes` changes nothing.
 
 ## 6. Holds and descriptor ownership
@@ -620,6 +627,11 @@ starts a new record: `first_ns` is now and `count` is 1.
 `$S/log/runs.jsonl` holds one JSON object per line (section 20). Readers MUST skip lines they cannot
 parse, and lines with a value outside its range (section 20).
 
+`$S/log/words.key` is 16 random bytes, the key of the words in those lines (section 20.1). The first
+run that needs it creates it, and nobody replaces one of 16 bytes: words hashed with another key would
+not match those already in the log. A file of another size was cut short by a crash or a full disk and
+is made again. A client that cannot read or write it writes no words.
+
 ### 7.11 watch.json
 
 `$S/watch.json` is the watchdog's shared state (section 23): the last machine sample, the detector
@@ -706,7 +718,7 @@ Format 8 has no file of this number; the sections after it keep theirs.
 ### 7.15 settings
 
 `$S/settings` holds this machine's runtime overrides of the configuration: the watchdog's mode
-(section 23.6) and the reserve (section 12.1). It is optional: a client
+(section 23.6), the reserve (section 12.1) and whether runs wait for the queue at all (section 13.5). It is optional: a client
 that never changes them writes none, and its absence is normal. It is one JSON object:
 
 ```json
@@ -717,6 +729,7 @@ that never changes them writes none, and its absence is normal. It is one JSON o
 |---|---|---|
 | `watch_mode` | string | optional; `"observe"` or `"enforce"`, in place of `[watch] mode` |
 | `reserve_pct` | integer | optional; 0 to 100, the percent of `memory` kept free (section 12.1); absent is 0 |
+| `run_mode` | string | optional; `"shadow"`: every run is in shadow (section 13.5); absent, the queue decides |
 | `set_ns` | integer | when it was last written, informative |
 
 Each key is read alone: the **effective** mode and reserve are the file's key while the file parses
@@ -727,7 +740,8 @@ An invalid configuration stays a state error (section 14) whatever the file says
 repairs it. Keys match exactly: a key in another case is unknown, and an unknown key is ignored.
 An override has no end time: a file that carries an `until_ns` reads as a standing override until
 it is removed. A rewrite keeps the keys it does not know, and a known key it does not set whose value
-it cannot read. One that leaves no `watch_mode` and no `reserve_pct` but 0 removes the file.
+it cannot read. One that leaves no `watch_mode`, no `run_mode` and no `reserve_pct` but 0 removes the
+file.
 Every reader reads the effective values: the mode both ticks (section 23.1, the
 restart waiter's included, section 12.4), the stop rounds they write (section 23.5) and whatever a
 client reports; the reserve every admission attempt (section 12.1). It is written and removed only inside the section, replaced with a plain `rename`
@@ -741,7 +755,8 @@ user change. A setting by hand has no end, and `status` saying so is the reminde
 
 > **Implementation note.** `evenkeel watch observe|enforce` writes `watch_mode` and
 > `evenkeel watch config` removes it; `evenkeel memory <N>%` writes `reserve_pct`, and `evenkeel
-> memory` prints it. `status` shows the mode's source in its watch line and, at a reserve above 0, a
+> memory` prints it; `evenkeel mode shadow` writes `run_mode`, `evenkeel mode decide` removes it, and
+> `evenkeel mode` prints the one word a script asks for. `status` shows the mode's source in its watch line and, at a reserve above 0, a
 > `memory:` line; `status --json` carries `watch.mode`, `watch.mode_source`, `watch.mode_until_ns`
 > (always 0) and `mem.reserve_pct`.
 
@@ -1328,6 +1343,22 @@ may start any ticket, as it may cancel one: a start is the user's choice, not a 
 > pending requests in `start_requests`, each `unanswered` once older than 10 s while its ticket still
 > waits, and marks a forced hold `forced`; the `admitted` telemetry line's `pass` is `forced`.
 
+### 13.5 Runs in shadow
+
+A run in shadow measures its command and asks the queue, and starts whatever the answer is. It is how
+a machine learns before evenkeel decides anything: another queue, or nobody, says when a command
+starts. A run is in shadow when its caller says so, or when the settings' `run_mode` does (section
+7.15).
+
+It enqueues as any run does and makes ordinary attempts. An admission is the answer `start`. A refused
+attempt whose reason is about the machine or the queue's order is the answer too; one that says only
+that the queue has not decided yet (the section is held, the memory reading is not fresh, a ticket
+published a moment ago is still ahead) is asked again for up to 1 s. Then the run starts by force, as if
+a start request named it (section 13.4), without writing one: its hold reserves its need and says
+`forced`. It writes the answer into its run-log line as `would` (section 20.1). It never waits longer
+than 3 s for a state directory that others hold; past that it runs outside the budget. It is never a
+victim, whatever `--restart` says, and `--strict` and `--no-wait` do not refuse it.
+
 ## 14. Errors, fail-open and degraded mode
 
 | Class | Examples | Outcome |
@@ -1418,6 +1449,12 @@ places them above. It sets this environment:
 | `EVENKEEL_UNBUDGETED` | the reason, for a fail-open or unbudgeted pass-through run |
 | `EVENKEEL_TELEMETRY` | `1`, for a run that is recording (section 5.3); absent otherwise, an inherited value included |
 
+A script that runs a command through evenkeel, and must run it itself when evenkeel cannot, names a
+file in `EVENKEEL_STARTED`. The run creates the file just before it starts the command, on every path
+that starts one, and starts nothing when the file cannot be created (exit 70). So once the run has
+ended, by itself or by a kill, no file means that the command never started, and that running it is
+safe. The variable is removed from the command's environment.
+
 Every descriptor the run itself opens under `$S` outside this contract stays close-on-exec (section
 4.2). A run that starts its command again after a stop (section 24) builds the contract from the
 hold of the new attempt: `EVENKEEL_HOLD` names that hold.
@@ -1481,7 +1518,7 @@ itself.
 |---|---|
 | child's own | the command ran (`128 + signal` when killed) |
 | 130 | interrupted while waiting (`Ctrl-C`) |
-| 75 | refusal (section 14), including giving up after 3 stops (section 24); `cancel`: the request was not published (no such waiting ticket, an ambiguous label, a state error, a format it does not implement, or the admission section held for longer than its bound); `start`: the request was not published, for the same reasons, while a run that does not answer within the wait is exit 0; `move`: nothing was moved, for the same reasons or because the ticket it is placed by is not waiting; `trim`: no request was written (no such live hold, a hold whose command has exited, no state directory yet, a state error, a format it does not implement, or the admission section held for longer than its bound), while a hold that reserves nothing, which has nothing to lower, and a run that does not answer within the wait are exit 0; `stop`: nothing was sent (no such live hold, a hold that is not `victim` or whose command has exited, a `pid` not known to be its run's process or a process table that cannot be read, a signal that fails because the process exited meanwhile or is not the user's, no state directory yet, a state error, or a format it does not implement); `watch`: the mode was not changed (no state directory yet, a state error, a format it does not implement, or the admission section held for longer than its bound); `memory`: the setting was not changed (a state error, a format it does not implement, or the admission section held for longer than its bound), while a configuration that is invalid after the change is exit 75 too, with the setting kept; `quiet` and `no-stop`: nothing was marked (no live ticket or hold with that id, for `quiet` also a hold whose command has exited or one outside the budget, a state error, a format it does not implement, or the admission section held for longer than its bound), and with `--off` no such mark was found on the id or on a live hold of its ticket's run; `doctor --clear`: the record is kept because `FORMAT` is malformed or names a format it does not implement; `doctor --reset`: nothing is removed because something is live (a hold, a ticket, a client inside the admission section) |
+| 75 | refusal (section 14), including giving up after 3 stops (section 24); `cancel`: the request was not published (no such waiting ticket, an ambiguous label, a state error, a format it does not implement, or the admission section held for longer than its bound); `start`: the request was not published, for the same reasons, while a run that does not answer within the wait is exit 0; `move`: nothing was moved, for the same reasons or because the ticket it is placed by is not waiting; `trim`: no request was written (no such live hold, a hold whose command has exited, no state directory yet, a state error, a format it does not implement, or the admission section held for longer than its bound), while a hold that reserves nothing, which has nothing to lower, and a run that does not answer within the wait are exit 0; `stop`: nothing was sent (no such live hold, a hold that is not `victim` or whose command has exited, a `pid` not known to be its run's process or a process table that cannot be read, a signal that fails because the process exited meanwhile or is not the user's, no state directory yet, a state error, or a format it does not implement); `watch`: the mode was not changed (no state directory yet, a state error, a format it does not implement, or the admission section held for longer than its bound); `memory`: the setting was not changed (a state error, a format it does not implement, or the admission section held for longer than its bound), while a configuration that is invalid after the change is exit 75 too, with the setting kept; `mode`: the setting was not changed or could not be read, for the same reasons; `quiet` and `no-stop`: nothing was marked (no live ticket or hold with that id, for `quiet` also a hold whose command has exited or one outside the budget, a state error, a format it does not implement, or the admission section held for longer than its bound), and with `--off` no such mark was found on the id or on a live hold of its ticket's run; `doctor --clear`: the record is kept because `FORMAT` is malformed or names a format it does not implement; `doctor --reset`: nothing is removed because something is live (a hold, a ticket, a client inside the admission section) |
 | 64 | usage error, including `trim --to` with a SIZE above the need the hold asked (no request is written) and `memory` with anything but one whole percent from `0%` to `100%` |
 | 126 / 127 | the command is not executable / not found |
 | 70 | internal error: something other than a state error, a refusal or a usage error stopped the command from running |
@@ -1521,6 +1558,8 @@ informative string; a writer that cannot fit it writes no line. The object carri
 | `exit` | integer | the run's exit status |
 | `fail_open` | string | the fail-open reason, or empty |
 | `container` | boolean | optional; `true` when the run was container work (section 23.5); absent otherwise |
+
+The keys a model learns from are in section 20.1.
 
 The usage keys `user_s` and `sys_s` are OPTIONAL. A writer MUST omit a key
 whose value it does not know rather than write a zero: a run whose command could not be started
@@ -1562,10 +1601,6 @@ larger.
 > walks a tree of any size. Its walk also counts a descendant that has exited and is not reaped, as
 > the listing does.
 
-The key `daemon_peak_kib` is OPTIONAL too, under the same rule: how much of `mem_peak_kib` was that
-of the build daemons that worked for the command (section 23.1), which every reading above includes.
-A writer omits it when none did.
-
 The key `mem_sustained_kib` is OPTIONAL too, under the same rule. A writer that ticks (section 23.1)
 takes, at each watch tick of the shared period, that tick's sum; over every 5 consecutive ticks
 whose sums all succeeded it takes the least of the 5, and `mem_sustained_kib` is the largest of
@@ -1596,8 +1631,8 @@ outside its range: a `time_ns` below 0; a `waited_s`, `ran_s`, `user_s` or `sys_
 outside the signed 32-bit range; or a `label` above 128 bytes. A `mem_window_s` outside
 `(0, 86400]` reads as absent, as above.
 
-The log MUST NOT contain argv or the environment; labels are recorded, so they must not carry
-secrets. A client that finds `runs.jsonl` at or above 10 MiB before appending rotates it
+The log MUST NOT contain argv or the environment, nor a hash of them without a key that stays on the
+machine (section 20.1); labels are recorded, so they must not carry secrets. A client that finds `runs.jsonl` at or above 10 MiB before appending rotates it
 inside the section: re-checks the size, then renames it to `runs.1.jsonl` (replacing the previous
 generation). One generation is kept.
 
@@ -1611,6 +1646,37 @@ generation). One generation is kept.
 > that follows (section 12.5), is 1.5 times the largest `mem_window_s` of those runs, rounded up to
 > a whole second, at least 120 s and at most 86 400 s, once at least 3 of them carry one; 600 s
 > otherwise.
+
+### 20.1 What a model learns from
+
+A line MAY also carry these keys. All are OPTIONAL under the rule above: a writer omits what it does not
+know, and a reader treats an absent key, and one out of its range, as unknown. No admission by the rules
+of section 12 reads them.
+
+| Key | Type | Content |
+|---|---|---|
+| `words` | array | up to 48 integers of 32 bits, the words of the command, hashed (below) |
+| `tree` | integer | the path of the worktree the command ran in, hashed; absent outside a repository |
+| `queued_s` | number | seconds the request had waited in another queue before it came to this one, as its caller said |
+| `cpu_s` | number | CPU seconds of the command and of the build daemons that worked for it (section 23.1): the larger of the rusage's and the ticks' |
+| `daemon_peak_kib` | integer | how much of `mem_peak_kib` was that of the build daemons (section 23.1), which every reading of the command's memory includes; absent when none worked for it |
+| `room_mib` | integer | the room as the attempt that started the command counted it, its own need not yet taken; may be below 0 |
+| `swap_mib` | integer | the swap in use as the command started |
+| `pressure` | integer | the kernel's memory pressure level as the command started: 1 normal, 2 warning, 4 critical (macOS) |
+| `load` | number | the load average of the last minute as the command started |
+| `decomp` | integer | pages the whole machine decompressed while the command ran |
+| `swapins` | integer | pages the whole machine swapped in while the command ran |
+| `busy` | number | `0..1`; the share of the machine's CPU time that was busy while the command ran |
+| `would` | string | only for a run in shadow (section 13.5): `start`, or the reason the queue would have kept it waiting |
+
+A **word** is hashed as 32 bits of SipHash-2-4 with the key of `log/words.key` (section 7.10): equal words
+have equal hashes on one machine, and without the key nobody can look a word up in a list of likely ones.
+The first word is `dir:` and the working directory below the worktree. The others are the arguments, each
+split at its spaces and stripped of the quotes, brackets and separators around it, so that a script passed
+to a shell gives the words of its commands. A path from the root, also as an option's value, counts as its
+last element, so that a command has the same words in every worktree.
+
+Which runs went on beside a run is not written: `time_ns`, `waited_s` and `ran_s` of the lines say it.
 
 ## 21. Worked examples
 

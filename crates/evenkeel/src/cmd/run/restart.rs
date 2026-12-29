@@ -46,6 +46,7 @@ pub fn queued(
 ) -> ExitStatus {
     let on = engine.config().is_ok_and(|c| c.telemetry);
     let mut rec = Record::new(engine.store(), &asked.request.label, on);
+    rec.command(&opts.argv, opts.queued);
     let end = opts.timeout.map(|t| after(RealClock.now().mono, t));
     let (mut req, mut source) = (asked.request.clone(), source_name(asked.source));
     let (mut reasons, mut floor, mut least) = (Vec::new(), false, Mib(0));
@@ -229,6 +230,10 @@ impl Around for Steps<'_, '_> {
     fn line(&mut self, w: &Waiting, snap: Option<&Snapshot>) {
         self.rec.waiting(self.req, w, snap);
         *self.said = true;
+    }
+
+    fn would(&mut self, what: &'static str) {
+        self.rec.would(what);
     }
 }
 

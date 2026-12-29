@@ -225,26 +225,14 @@ fn sigint_while_waiting_withdraws() {
     holder.release();
 }
 
-/// A run that a stop could reach and says nothing of `--restart` is a usage error before it
-/// queues; a label the needs file marks `no_restart` needs none. A needs file that cannot be read
-/// is one notice, and the run goes on without it. Mutation: drop the needs file's `no_restart`,
-/// and the labelled run is refused too.
+/// A needs file that cannot be read is one notice, and the run goes on without it. Mutation: refuse
+/// the run.
 #[test]
-fn restart_is_required_where_a_stop_could_reach() {
-    let s = Scratch::new("restart");
-    let (code, err) = s.run("--mem 64M -- true");
-    let want = "When unsure, --restart=no.\nusage: evenkeel run ";
-    assert!(
-        code == 64 && err.starts_with("evenkeel: --restart is required: "),
-        "{err}"
-    );
-    assert!(err.contains(want) && s.queue().is_empty(), "{err}");
-    let needs = s.state().join("needs.toml");
-    std::fs::write(&needs, "[needs.keep]\nno_restart = true\n").unwrap();
+fn a_needs_file_that_cannot_be_read_is_one_notice() {
+    let s = Scratch::new("needs");
+    drop(s.store());
+    std::fs::write(s.state().join("needs.toml"), "[needs\n").unwrap();
     let (code, err) = s.run("--label keep --mem 64M -- true");
-    assert_eq!((code, err.as_str()), (0, ""));
-    std::fs::write(&needs, "[needs\n").unwrap();
-    let (code, err) = s.run("--restart=no --label keep -- true");
     assert_eq!((code, err.lines().count()), (0, 1), "{err}");
     let notice = err.starts_with("evenkeel: needs file ") && err.ends_with("; ignoring it\n");
     assert!(notice, "{err}");

@@ -82,7 +82,7 @@ impl Engine {
         if let Some(mode) = s.watch_mode {
             c.configured = Some(std::mem::replace(&mut c.mode, mode));
         }
-        c.reserve_pct = s.reserve_pct;
+        (c.reserve_pct, c.shadow) = (s.reserve_pct, s.shadow);
         Ok(c)
     }
 }
@@ -208,6 +208,7 @@ pub(crate) mod tests {
                 Settings {
                     watch_mode: observe,
                     reserve_pct: 25,
+                    shadow: true,
                 },
                 (Mode::Observe, Mib(4096), Some(Mode::Enforce)),
             ),
@@ -217,6 +218,7 @@ pub(crate) mod tests {
             for change in [
                 Change::WatchMode(set.watch_mode),
                 Change::ReservePct(set.reserve_pct),
+                Change::Shadow(set.shadow),
             ] {
                 let made = section.update_settings(change);
                 made.unwrap_or_else(|e| panic!("{}", e.text()));
@@ -224,7 +226,7 @@ pub(crate) mod tests {
             drop(section);
             let c = e.config().unwrap_or_else(|e| panic!("{}", e.text()));
             let got = (c.mode, c.kept(Mib(16384)), c.configured);
-            assert_eq!(got, want, "{set:?}");
+            assert_eq!((got, c.shadow), (want, set.shadow), "{set:?}");
         }
     }
 

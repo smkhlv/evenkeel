@@ -48,6 +48,7 @@ fn dispatch(command: Command, io: &mut Io) -> ExitStatus {
         Command::Stop(hold) => cmd::stop::run(hold, io),
         Command::Watch(to) => cmd::watch::run(to, io),
         Command::Memory(opts) => cmd::memory::run(opts, io),
+        Command::Mode(to) => cmd::mode::run(to, io),
         Command::Doctor(opts) => cmd::doctor::run(&opts, io),
         Command::Setup(apply) => cmd::setup::run(apply, io),
         Command::Stats(opts) => cmd::stats::run(&opts, io),
@@ -76,7 +77,7 @@ mod tests {
 
     const LINES: &str = "
         help => 0 | evenkeel: a memory-aware queue for the heavy commands coding agents run in parallel |
-        run --help => 0 | usage: evenkeel run --restart=yes|no [--mem SIZE] [--label L] [--timeout D] |
+        run --help => 0 | usage: evenkeel run [--label L] [--mem SIZE] [--restart=yes|no] [--shadow] [--queued D] |
         version => 0 | evenkeel 0.1.0 (protocol formats: 8) |
         => 64 |  | evenkeel: a memory-aware queue for the heavy commands coding agents run in parallel
         run --refusal-code 70 -- true => 64 |  | evenkeel: invalid option '--refusal-code'

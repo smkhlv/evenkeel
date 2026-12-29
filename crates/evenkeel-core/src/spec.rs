@@ -83,7 +83,7 @@ pub struct ProcRoot {
 pub const MAX_LABEL_BYTES: usize = 128;
 
 /// A run's label: valid UTF-8 of at most 128 bytes, possibly empty (PROTOCOL.md section 7.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Label(Vec<u8>);
 
 /// Why bytes are not a label.

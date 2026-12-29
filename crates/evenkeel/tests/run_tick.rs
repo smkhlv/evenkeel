@@ -313,16 +313,51 @@ fn a_victim_sampled_before_the_listing_is_listed() {
     assert_eq!(b.exited(Duration::ZERO), Some(75), "{}", b.stderr());
 }
 
-/// The rows that stop nothing: `--restart=no` and a do-not-stop mark, which the round does not
-/// list, and observe mode, which lists B and says what it would stop. A stop under
-/// `--restart=yes` restarts the command, which then ends with 0, so each row also checks that no
-/// line says the command was stopped. Mutations: ignore the mark (the marked hold stays a
-/// victim); kill in observe mode, or make every run stoppable (that row's command is killed).
+/// A run is stopped only when it, or its label in the needs file, says it may be: without
+/// `--restart` and with `--restart=no` a round does not list it. Mutation: make every run
+/// stoppable, and the command is killed.
 #[test]
-fn restart_no_a_mark_and_observe_stop_nothing() {
-    let (listed, b, err) = floor_round("no", &["--restart=no"], |_, _| {});
-    assert_eq!((listed, b), (false, None), "--restart=no: {err}");
-    assert!(!err.contains("was stopped"), "--restart=no: {err}");
+fn a_run_is_not_stopped_unless_it_says_so() {
+    for (name, flags) in [("unsaid", &[][..]), ("no", &["--restart=no"])] {
+        let (listed, b, err) = floor_round(name, flags, |_, _| {});
+        assert_eq!((listed, b), (false, None), "{name}: {err}");
+        assert!(!err.contains("was stopped"), "{name}: {err}");
+    }
+}
+
+/// The needs file's `restart` makes its label's runs stoppable; the option and the label's
+/// `no_restart` win over it. Mutations: read `--restart` alone; let the needs file win.
+#[test]
+fn the_needs_file_says_which_runs_may_be_stopped() {
+    let s = Scratch::new("needs-restart");
+    s.readings(CALM);
+    drop(s.store());
+    let needs = "[needs.B]\nrestart = true\n[needs.C]\nrestart = true\nno_restart = true\n";
+    std::fs::write(s.state().join("needs.toml"), needs).unwrap();
+    let victim = |label: &str, flags: &[&str]| {
+        let run = s.start(label, flags, WAIT, &[]);
+        s.ticked(label);
+        let victim = s.hold_of(label).is_some_and(|h| h.1.victim);
+        assert_eq!(run.finish(), 0, "{}", run.stderr());
+        let release = run.release.clone();
+        drop(run);
+        std::fs::remove_file(release).unwrap();
+        victim
+    };
+    let got = [
+        victim("B", &[]),
+        victim("B", &["--restart=no"]),
+        victim("C", &[]),
+    ];
+    assert_eq!(got, [true, false, false]);
+}
+
+/// A do-not-stop mark, which the round does not list, and observe mode, which lists B and says what
+/// it would stop, stop nothing. A stop under `--restart=yes` restarts the command, which then ends
+/// with 0, so each row also checks that no line says the command was stopped. Mutations: ignore
+/// the mark (the marked hold stays a victim); kill in observe mode.
+#[test]
+fn a_mark_and_observe_stop_nothing() {
     let mark = |s: &Scratch, h: &HoldName| {
         let store = s.store();
         let sec = store.enter(BOUND).ok().unwrap();
@@ -510,6 +545,7 @@ fn a_learned_run_follows_its_use_once_its_window_has_passed() {
             exit: 0,
             fail_open: String::new(),
             container: false,
+            ctx: Default::default(),
         };
         assert!(store.append_run(&r).is_ok());
     }

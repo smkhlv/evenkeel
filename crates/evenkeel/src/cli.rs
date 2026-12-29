@@ -26,6 +26,8 @@ pub enum Command {
     Stop(HoldName),
     Watch(WatchTo),
     Memory(MemoryOpts),
+    /// `--shadow`'s or the queue's; none prints it.
+    Mode(Option<RunMode>),
     Doctor(DoctorOpts),
     /// `--apply` given.
     Setup(bool),
@@ -37,10 +39,14 @@ pub enum Command {
 }
 
 /// The options of `run`, and its command.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunOpts {
     /// `--restart`: yes is `Some(true)`, no `Some(false)`, not given `None`.
     pub restart: Option<bool>,
+    /// `--shadow`: start at once and record what the queue would have decided.
+    pub shadow: bool,
+    /// `--queued`: how long the request waited in another queue.
+    pub queued: Option<Duration>,
     pub mem: Option<Mib>,
     /// `--label`; an empty one is not given, and the run names itself.
     pub label: Option<Label>,
@@ -51,6 +57,22 @@ pub struct RunOpts {
     pub strict: bool,
     /// The command and its arguments, as given.
     pub argv: Vec<OsString>,
+}
+
+/// Who decides when this machine's runs start: the queue, or in shadow nobody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode {
+    Shadow,
+    Decide,
+}
+
+impl RunMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            RunMode::Shadow => "shadow",
+            RunMode::Decide => "decide",
+        }
+    }
 }
 
 /// What a run does when its `--timeout` passes.
@@ -155,43 +177,41 @@ commands:
   stop     stop a running job by its hold id (SIGTERM to its run)
   watch    switch the watchdog between observe and enforce on this machine
   memory   set how much memory admission keeps free on this machine
+  mode     switch this machine between deciding and only recording
   doctor   check the state directory and the configuration
   stats    show what each label's recent runs used
   report   summarize the runs, waits and memory stops of the last days
   version  print the version and the protocol formats implemented";
 
 pub const RUN_USAGE: &str =
-    "usage: evenkeel run --restart=yes|no [--mem SIZE] [--label L] [--timeout D]
-       [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...";
+    "usage: evenkeel run [--label L] [--mem SIZE] [--restart=yes|no] [--shadow] [--queued D]
+       [--timeout D] [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...";
 
 /// What `run --help` prints: the synopsis, then each option with its default.
 pub const RUN_HELP: &str =
-    "usage: evenkeel run --restart=yes|no [--mem SIZE] [--label L] [--timeout D]
-       [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...
+    "usage: evenkeel run [--label L] [--mem SIZE] [--restart=yes|no] [--shadow] [--queued D]
+       [--timeout D] [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...
 
 Runs COMMAND once the budget grants it the memory it needs.
 
-  --restart=yes|no      required for a command that evenkeel could stop. When memory runs
-                        short, evenkeel kills the newest commands and runs them again from
-                        scratch. yes: the command is safe to kill at any moment and to run
-                        again (tests, builds, linters, type checks). no: never stop it; it
-                        changes the world outside its own output (databases, migrations,
-                        deploys, pushes, sending messages, writing shared files). When
-                        unsure, no. A label marked no_restart in needs.toml and a command
-                        named docker, docker-compose or podman are never stopped, whatever
-                        this says, and need no flag; such a command keeps its Linux
-                        oom_score_adj. Not required where the command is never stopped
-                        anyway: in a terminal, inside another run's grant, or outside the
-                        budget; there no only leaves the run's Linux oom_score_adj as it
-                        was, and yes changes nothing
+  --label L             a name for the request, shown by status and kept in the run log, so
+                        never a secret; it names the request's entry in needs.toml (default
+                        the command's shape and its repository, such as \"go test@proj\")
   --mem SIZE            memory the command needs, such as 3G or 768M, more than 0. Without it
                         the run takes the label's entry in needs.toml, beside the
                         configuration, else what the label's last 20 runs needed, else 1M
                         for a command named docker, docker-compose or podman, else the
                         smaller of 4G and a quarter of the machine's memory
-  --label L             a name for the request, shown by status and kept in the run log, so
-                        never a secret; it names the request's entry in needs.toml (default
-                        the command's shape and its repository, such as \"go test@proj\")
+  --restart=yes|no      what evenkeel may do when memory runs short (default no: nothing, the
+                        command is never stopped). yes: it may kill the command and run it
+                        again from scratch, so only for one that is safe to kill at any moment
+                        (tests, builds, linters, type checks), never for one that changes the
+                        world outside its own output. A label marked restart in needs.toml is
+                        as with yes; one marked no_restart, and a command named docker,
+                        docker-compose or podman, is never stopped, whatever this says
+  --shadow              start at once and only record what the queue would have decided, as
+                        every run does after `evenkeel mode shadow`
+  --queued D            how long the request already waited in another queue, for the record
   --timeout D           stop waiting after D from the start, restarts included, for example 90s
                         or 10m (default 0, no limit)
   --on-timeout run|fail when --timeout passes: fail refuses, run runs the command outside the
@@ -253,6 +273,14 @@ a whole number from 0 (the default: evenkeel may use all of it) to 100 (nothing
 new starts while the free memory can be read). Without N, prints the reserve and
 what everything outside evenkeel uses. A running job is never stopped for it; new
 ones wait.";
+
+const MODE_USAGE: &str = "usage: evenkeel mode [shadow | decide]
+
+Without an argument prints the mode, one word.
+
+  shadow  every run starts at once, whatever the machine does, and evenkeel records
+          what the queue would have decided
+  decide  the queue decides when a run starts (the default)";
 
 const DOCTOR_USAGE: &str = "usage: evenkeel doctor [--clear] [--reset]
 
@@ -320,13 +348,15 @@ fn command(a: &mut Args) -> Result<Command, Stop> {
     let bad_stop = "stop takes one hold id (the id evenkeel status shows on a hold's line)";
     Ok(match name.to_str().unwrap_or_default() {
         "run" => {
-            let spec = "restart= mem= label= timeout= on-timeout= no-wait strict";
+            let spec = "restart= mem= label= shadow queued= timeout= on-timeout= no-wait strict";
             let g = a.given(RUN_USAGE, spec, true)?;
             if g.operands.is_empty() {
                 return Err(a.fail("no command given"));
             }
             Command::Run(RunOpts {
                 restart: a.convert(&g, "restart", yes_no, "want yes or no")?,
+                shadow: g.flag("shadow"),
+                queued: a.convert(&g, "queued", parse_duration, "want a duration, such as 90s")?,
                 mem: a.convert(&g, "mem", size, MEM)?,
                 label: a.label(&g)?.filter(|l| !l.as_bytes().is_empty()),
                 timeout: a
@@ -402,6 +432,16 @@ fn command(a: &mut Args) -> Result<Command, Stop> {
                 _ => return Err(a.fail(bad)),
             };
             Command::Memory(MemoryOpts { reserve_pct })
+        }
+        "mode" => {
+            let g = a.given(MODE_USAGE, "", false)?;
+            let modes = [RunMode::Shadow, RunMode::Decide];
+            let named = |v: &OsString| modes.into_iter().find(|m| *v == *m.name());
+            match g.operands.as_slice() {
+                [] => Command::Mode(None),
+                [v] if named(v).is_some() => Command::Mode(named(v)),
+                _ => return Err(a.fail("mode takes shadow or decide")),
+            }
         }
         "doctor" => {
             let g = a.given(DOCTOR_USAGE, "clear reset", false)?;
@@ -736,6 +776,7 @@ pub mod tests {
             C::Stop(h) => format!("stop {}", h.format().unwrap()),
             C::Watch(w) => format!("{w:?}"),
             C::Memory(o) => format!("{o:?}"),
+            C::Mode(m) => format!("mode {m:?}"),
             C::Run(o) => format!("{o:?}"),
             C::Status(o) => format!("{o:?}"),
             C::Doctor(o) => format!("{o:?}"),
@@ -768,10 +809,10 @@ pub mod tests {
     }
 
     const COMMANDS: &str = r#"
-        run --restart=yes --mem 3G --label=a_b --timeout 1h30m --on-timeout run --no-wait --strict -- make -j8 => RunOpts { restart: Some(true), mem: Some(Mib(3072)), label: Some(Label([97, 95, 98])), timeout: Some(5400s), on_timeout: Run, no_wait: true, strict: true, argv: ["make", "-j8"] }
-        run --restart no --label= --timeout=0 --on-timeout=fail true => RunOpts { restart: Some(false), mem: None, label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["true"] }
-        run --restart=yes --restart=no --mem 1G make --mem 2G -- --json => RunOpts { restart: Some(false), mem: Some(Mib(1024)), label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["make", "--mem", "2G", "--", "--json"] }
-        run -- --strict => RunOpts { restart: None, mem: None, label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["--strict"] }
+        run --restart=yes --mem 3G --label=a_b --shadow --queued 1m2.5s --timeout 1h30m --on-timeout run --no-wait --strict -- make -j8 => RunOpts { restart: Some(true), shadow: true, queued: Some(62.5s), mem: Some(Mib(3072)), label: Some(Label([97, 95, 98])), timeout: Some(5400s), on_timeout: Run, no_wait: true, strict: true, argv: ["make", "-j8"] }
+        run --restart no --label= --timeout=0 --on-timeout=fail true => RunOpts { restart: Some(false), shadow: false, queued: None, mem: None, label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["true"] }
+        run --restart=yes --restart=no --mem 1G make --mem 2G -- --json => RunOpts { restart: Some(false), shadow: false, queued: None, mem: Some(Mib(1024)), label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["make", "--mem", "2G", "--", "--json"] }
+        run -- --strict => RunOpts { restart: None, shadow: false, queued: None, mem: None, label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["--strict"] }
         status --json --docker => StatusOpts { json: true, docker: true }
         cancel -- @ => cancel @
         cancel --label b => cancel label=b
@@ -789,6 +830,9 @@ pub mod tests {
         watch enforce => Enforce
         watch config => Config
         memory => MemoryOpts { reserve_pct: None }
+        mode => mode None
+        mode shadow => mode Some(Shadow)
+        mode decide => mode Some(Decide)
         doctor --reset --clear => DoctorOpts { clear: true, reset: true }
         setup --apply => setup apply=true
         stats --label b --json => StatsOpts { label: Some(Label([98])), json: true, fit: false }
@@ -800,7 +844,7 @@ pub mod tests {
         --version => version
         help => help None
         --help => help None
-        run --restart=yes -h => help Some("usage: evenkeel run --restart=yes|no ")
+        run --restart=yes -h => help Some("usage: evenkeel run ")
         no-stop --help => help Some("usage: evenkeel no-stop <id> ")
         version --help => help Some("usage: evenkeel version")
     "#;
@@ -854,6 +898,8 @@ pub mod tests {
         watch off => watch takes observe, enforce or config
         memory 20 => memory takes a whole percent from 0% to 100%, such as 20%
         memory --reserve 4G => invalid option '--reserve'
+        mode observe => mode takes shadow or decide
+        run --queued soon true => --queued soon: want a duration, such as 90s
         stats --fit --json => --fit goes with no other option
         stats --fit --label b => --fit goes with no other option
         status extra => status: unexpected arguments

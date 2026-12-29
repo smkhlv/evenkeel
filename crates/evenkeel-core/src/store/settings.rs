@@ -15,12 +15,16 @@ use crate::store::section::Section;
 
 const MAX_SETTINGS_BYTES: usize = 4 << 10;
 
-/// One setting a command changes; no mode and a reserve of 0 clear theirs.
+/// One setting a command changes; no mode, a reserve of 0 and no shadow clear theirs.
 #[derive(Clone, Copy, Debug)]
 pub enum Change {
     WatchMode(Option<Mode>),
     ReservePct(u8),
+    Shadow(bool),
 }
+
+/// `run_mode`'s one value that says anything; any other reads as the queue deciding.
+const SHADOW: &str = "shadow";
 
 /// `watch_mode`'s value, `None` when it is no mode.
 fn mode_of(v: &Value) -> Option<Mode> {
@@ -38,6 +42,7 @@ fn settings_of(m: &Map<String, Value>) -> Settings {
     Settings {
         watch_mode: m.get("watch_mode").and_then(mode_of),
         reserve_pct: m.get("reserve_pct").and_then(reserve_of).unwrap_or(0),
+        shadow: m.get("run_mode").is_some_and(|v| v == SHADOW),
     }
 }
 
@@ -54,8 +59,8 @@ impl Store {
 
 impl Section<'_> {
     /// Reads the settings, makes `change` and writes them back with the time they were set, keeping
-    /// every other key, one whose value it cannot read included; with none left, no mode and a
-    /// reserve of 0, the file is removed, and removing none is no error. No `gen` bump.
+    /// every other key, one whose value it cannot read included; with none left, no mode of either
+    /// kind and a reserve of 0, the file is removed, and removing none is no error. No `gen` bump.
     pub fn update_settings(&self, change: Change) -> Result<(), StateError> {
         let file = self
             .store
@@ -64,13 +69,17 @@ impl Section<'_> {
         let (key, v) = match change {
             Change::WatchMode(m) => ("watch_mode", m.map(|m| m.name().into())),
             Change::ReservePct(p) => ("reserve_pct", (p > 0).then(|| p.into())),
+            Change::Shadow(on) => ("run_mode", on.then(|| SHADOW.into())),
         };
         match v {
             Some(v) => kept.insert(key.into(), v),
             None => kept.remove(key),
         };
         let reserve = kept.get("reserve_pct");
-        if !kept.contains_key("watch_mode") && reserve.is_none_or(|v| reserve_of(v) == Some(0)) {
+        let modes = ["watch_mode", "run_mode"];
+        if !modes.iter().any(|k| kept.contains_key(*k))
+            && reserve.is_none_or(|v| reserve_of(v) == Some(0))
+        {
             let name = OsStr::new(Entry::Settings.row().name);
             return match self.store.root.unlink(name) {
                 Err(e) if e.kind() != NotFound => {
@@ -87,6 +96,7 @@ impl Section<'_> {
             kept.retain(|k, v| match k.as_str() {
                 "watch_mode" => mode_of(v).is_some(),
                 "reserve_pct" => reserve_of(v).is_some(),
+                "run_mode" => v == SHADOW,
                 k => k == "set_ns",
             });
             body = bytes(&kept);
@@ -128,9 +138,11 @@ mod tests {
         let all = Settings {
             watch_mode: Some(Mode::Observe),
             reserve_pct: 25,
+            shadow: true,
         };
         ok(sec.update_settings(Change::WatchMode(all.watch_mode)));
         ok(sec.update_settings(Change::ReservePct(all.reserve_pct)));
+        ok(sec.update_settings(Change::Shadow(true)));
         assert_eq!(store.settings(), all);
         let b = body(&p);
         assert_eq!((&b["later"][0], &b["Mode"]), (&1.into(), &"x".into()));
@@ -138,6 +150,8 @@ mod tests {
         assert!(b["set_ns"].as_i64().unwrap() > 1 << 60);
         ok(sec.update_settings(Change::WatchMode(None)));
         ok(sec.update_settings(Change::ReservePct(0)));
+        assert_eq!(store.settings().shadow, all.shadow, "kept by itself");
+        ok(sec.update_settings(Change::Shadow(false)));
         ok(sec.update_settings(Change::ReservePct(0)));
         assert!(!p.exists());
     }
@@ -203,6 +217,7 @@ mod tests {
         let both = Settings {
             watch_mode: Some(Mode::Observe),
             reserve_pct: 20,
+            shadow: false,
         };
         assert_eq!(store.settings(), both);
         ok(sec.update_settings(Change::WatchMode(None)));

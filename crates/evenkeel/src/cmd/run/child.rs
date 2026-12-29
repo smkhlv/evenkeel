@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::BorrowedFd;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use evenkeel_sys::event::{Event, EventLoop};
@@ -31,7 +32,14 @@ pub struct Launch<'a> {
     pub same_group: bool,
     /// The loop the run waits in, for its grant and then for its command.
     pub events: EventLoop,
+    /// The file of `EVENKEEL_STARTED`, made just before the command starts.
+    pub started: Option<PathBuf>,
 }
+
+/// The variable with the file by which a script that runs its command through evenkeel learns
+/// whether the command ever started, and so whether it must run it itself: a client that was
+/// killed, or could not run at all, made none. The command does not get the variable.
+pub const STARTED: &str = "EVENKEEL_STARTED";
 
 /// A command that did not start: the run's status, and the notice that says why.
 pub struct NotStarted {
@@ -56,6 +64,15 @@ pub fn start(
         let status = ExitStatus::Internal;
         return Err(NotStarted { status, notice });
     };
+    if let Some(file) = &launch.started
+        && let Err(e) = std::fs::write(file, b"")
+    {
+        // Whoever asked would run the command a second time.
+        let file = escaped(file.as_os_str().as_encoded_bytes());
+        let notice = format!("evenkeel: the command was not started: {STARTED} {file}: {e}");
+        let status = ExitStatus::Internal;
+        return Err(NotStarted { status, notice });
+    }
     if launch.oom {
         raise_oom_score();
     }

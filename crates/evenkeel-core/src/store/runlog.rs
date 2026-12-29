@@ -11,6 +11,7 @@ use std::os::fd::AsFd;
 use evenkeel_sys::fs::{Dir, OpenHow, write_once};
 use serde::Deserialize;
 
+use crate::context::Context;
 use crate::errors::{Op, StateError};
 use crate::spec::{Kib, Label, WallNs};
 use crate::store::Store;
@@ -37,7 +38,7 @@ const MAX_WINDOW_S: f64 = 86_400.0;
 /// One run-log line. It has no field for argv or the environment, which the log never contains.
 /// An optional figure is `None` when it is not known and is then not written, so that an unknown
 /// value is never written as a measured zero.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunRecord {
     pub time_ns: WallNs,
     pub label: Label,
@@ -57,6 +58,8 @@ pub struct RunRecord {
     pub fail_open: String,
     /// Container work; written only when true.
     pub container: bool,
+    /// What a model learns from, beside the figures above.
+    pub ctx: Context,
 }
 
 /// A line as JSON spells it, before its ranges are checked; a key it lacks is the zero value.
@@ -77,6 +80,8 @@ struct Line {
     exit: i64,
     fail_open: String,
     container: bool,
+    #[serde(flatten)]
+    ctx: Context,
 }
 
 /// A window within (0, 86400].
@@ -118,6 +123,7 @@ fn decode(line: &[u8]) -> Option<RunRecord> {
         exit: i32::try_from(l.exit).ok()?,
         fail_open: l.fail_open,
         container: l.container,
+        ctx: l.ctx.checked(),
     })
 }
 
@@ -185,7 +191,7 @@ impl RunRecord {
             kv.push(("container", "true".into()));
         }
         let kv: Vec<String> = kv.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
-        format!("{{{}}}", kv.join(",")).into_bytes()
+        format!("{{{}{}}}", kv.join(","), self.ctx.members()).into_bytes()
     }
 
     /// The record as one line of at most `MAX_RUN_LINE` bytes, LF included, its fail-open reason

@@ -203,6 +203,7 @@ mod tests {
             exit: 0,
             fail_open: String::new(),
             container: false,
+            ctx: Default::default(),
         }
     }
 

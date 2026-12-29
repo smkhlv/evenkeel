@@ -66,6 +66,8 @@ pub struct Ticket<'e> {
     refreshed: (MonoNs, WallNs),
     /// A refresh gap above the stall time is owed a `gen` bump.
     need_bump: bool,
+    /// The next step starts it whatever the queue, as a start request would.
+    start_now: bool,
     next_election: MonoNs,
     backoff: Duration,
     /// The last step's last reading of the monotonic clock, from which `due` counts.
@@ -157,6 +159,7 @@ impl Engine {
             last_faults: None,
             refreshed: (clock.mono, arrival),
             need_bump: false,
+            start_now: false,
             next_election: MonoNs(0),
             backoff: Duration::ZERO,
             stepped: clock.mono,
@@ -195,7 +198,8 @@ impl<'e> Ticket<'e> {
         }
         let (st, id) = (self.engine.store(), self.name.id);
         let cancelled = requested(st, Entry::Cancel, &id).map_err(Refusal::Strict)?;
-        let forced = requested(st, Entry::Start, &id).map_err(Refusal::Strict)?;
+        let asked = requested(st, Entry::Start, &id).map_err(Refusal::Strict)?;
+        let forced = self.start_now || asked;
         if !forced && !cancelled && now.mono < self.next_election {
             return Ok(Step::Waiting(self.waiting()));
         }
@@ -249,6 +253,12 @@ impl<'e> Ticket<'e> {
             self.next_election = after(now.mono, self.backoff);
         }
         Ok(Step::Waiting(self.waiting()))
+    }
+
+    /// From the next step on the ticket starts as one a start request names (PROTOCOL.md section
+    /// 13.4): whatever the queue and the room, and in shadow whatever the decision was.
+    pub fn start_now(&mut self) {
+        self.start_now = true;
     }
 
     /// The ticket's name in the queue.

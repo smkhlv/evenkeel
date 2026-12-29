@@ -34,14 +34,18 @@ pub struct Config {
     pub telemetry: bool,
     /// The configuration's own mode while this machine's settings override it.
     pub configured: Option<Mode>,
+    /// This machine's runs start at once and only record what the queue would have decided
+    /// (PROTOCOL.md section 7.15).
+    pub shadow: bool,
 }
 
 /// This machine's settings (PROTOCOL.md section 7.15): the watchdog's mode, `None` where absent,
-/// and the reserve, 0 where absent.
+/// the reserve, 0 where absent, and whether its runs are in shadow, false where absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub watch_mode: Option<Mode>,
     pub reserve_pct: u8,
+    pub shadow: bool,
 }
 
 impl Config {

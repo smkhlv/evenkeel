@@ -26,6 +26,8 @@ pub struct Needs {
 pub struct Entry {
     /// The run is never stopped to free memory.
     pub no_restart: bool,
+    /// The run may be stopped to free memory and is then run again, as with `--restart=yes`.
+    pub restart: bool,
     /// The run's need; `None` when the entry leaves it out.
     pub mem: Option<Mib>,
 }
@@ -69,8 +71,8 @@ pub fn parse(text: &str) -> Result<Needs, NeedsError> {
 
 impl Needs {
     /// The entry for `label`. An empty label finds nothing. `mem` is a size above 0, a string or
-    /// an integer of GiB; `no_restart` is a boolean. Other keys are ignored; a known key with a
-    /// bad value is an error naming the label and the key.
+    /// an integer of GiB; `restart` and `no_restart` are booleans, and `no_restart` wins. Other
+    /// keys are ignored; a known key with a bad value is an error naming the label and the key.
     pub fn lookup(&self, label: &Label) -> Result<Option<Entry>, NeedsError> {
         let Ok(name) = std::str::from_utf8(label.as_bytes()) else {
             return Ok(None);
@@ -89,10 +91,14 @@ impl Needs {
         if let Some(value) = table.get("mem") {
             entry.mem = Some(size(value).map_err(|why| bad("mem", why))?);
         }
-        if let Some(value) = table.get("no_restart") {
-            entry.no_restart = value
-                .as_bool()
-                .ok_or_else(|| bad("no_restart", "want a boolean".into()))?;
+        for (key, to) in [
+            ("no_restart", &mut entry.no_restart),
+            ("restart", &mut entry.restart),
+        ] {
+            if let Some(value) = table.get(key) {
+                let value = value.as_bool();
+                *to = value.ok_or_else(|| bad(key, "want a boolean".into()))?;
+            }
         }
         Ok(Some(entry))
     }
@@ -146,8 +152,8 @@ mod tests {
         }
     }
 
-    // An entry holds a mem pin, as a string or a TOML integer of GiB, and the no_restart mark; a
-    // key it does not know is ignored, the removed docker_mem and docker_forward among them even
+    // An entry holds a mem pin, as a string or a TOML integer of GiB, and the marks no_restart and
+    // restart; a key it does not know is ignored, the removed docker_mem and docker_forward among them even
     // with values they never took, and an empty label finds nothing. Mutation: read only strings
     // → entry "b" red; reject an unknown key → entry "a" red.
     #[test]
@@ -162,6 +168,7 @@ docker_mem = "0"
 docker_forward = "yes"
 [needs."b"]
 mem = 3
+restart = true
 [needs.""]
 mem = 1
 "#,
@@ -173,13 +180,15 @@ mem = 1
                 Entry {
                     mem: Some(Mib(2048)),
                     no_restart: true,
+                    restart: false,
                 },
             ),
             (
                 "b",
                 Entry {
                     mem: Some(Mib(3072)),
-                    ..Entry::default()
+                    no_restart: false,
+                    restart: true,
                 },
             ),
         ] {
@@ -207,6 +216,7 @@ mem = 1
             "mem = -1",
             "mem = 1.5",
             r#"no_restart = "no""#,
+            "restart = 1",
         ] {
             let needs = parse(&format!("[needs.\"a\"]\n{key}\n")).unwrap();
             let err = needs.lookup(&label("a")).unwrap_err().0;

@@ -12,7 +12,7 @@ _evenkeel() {
 		prev=${COMP_WORDS[COMP_CWORD - 2]}
 	fi
 	if ((COMP_CWORD == 1)); then
-		opts='run status cancel start move quiet no-stop trim stop watch memory setup doctor stats report version'
+		opts='run status cancel start move quiet no-stop trim stop watch memory mode setup doctor stats report version'
 		COMPREPLY=($(compgen -W "$opts" -- "$cur"))
 		return
 	fi
@@ -31,16 +31,17 @@ _evenkeel() {
 	case $prev in
 	--restart) opts='yes no' ;;
 	--on-timeout) opts='run fail' ;;
-	--mem | --label | --timeout | --to | --days | --before | --after) return ;;
+	--mem | --label | --queued | --timeout | --to | --days | --before | --after) return ;;
 	*)
 		case $cmd in
-		run) opts='--restart --mem --label --timeout --on-timeout --no-wait --strict --' ;;
+		run) opts='--label --mem --restart --shadow --queued --timeout --on-timeout --no-wait --strict --' ;;
 		status) opts='--json --docker' ;;
 		cancel) opts='--label' ;;
 		move) opts='--label --first --last --before --after' ;;
 		quiet | no-stop) opts='--off' ;;
 		trim) opts='--to' ;;
 		watch) opts='observe enforce config' ;;
+		mode) opts='shadow decide' ;;
 		setup) opts='--apply' ;;
 		doctor) opts='--clear --reset' ;;
 		stats) opts='--label --json --fit' ;;

@@ -1,14 +1,14 @@
 //! The wait for a grant: the ticket published, then stepped whenever it next has work due, with
 //! the waiting line at the start and every 30 s, until it is admitted, refused, out of time
 //! or interrupted. Between steps the process sleeps in its event loop, which also
-//! watches the signals that end a wait.
+//! watches the signals that end a wait. A run in shadow takes the queue's answer and starts.
 
 use std::time::Duration;
 
 use evenkeel_core::engine::Engine;
 use evenkeel_core::engine::errors::Refusal;
 use evenkeel_core::engine::grant::Grant;
-use evenkeel_core::engine::report::Snapshot;
+use evenkeel_core::engine::report::{Snapshot, WaitReason};
 use evenkeel_core::engine::ticket::{Step, Ticket, Waiting};
 use evenkeel_core::engine::tunables::line_s;
 use evenkeel_core::memsample::Sampler;
@@ -24,6 +24,8 @@ use crate::support::RealClock;
 
 /// How long `--no-wait` tries to publish its ticket.
 const NO_WAIT_FOR: Duration = Duration::from_secs(1);
+/// How long a run in shadow asks again when the queue's answer is not yet one about the machine.
+const SHADOW_ASKS: Duration = Duration::from_secs(1);
 /// The longest one try to enter the section to publish waits, so that a signal or the timeout
 /// ends a wait for a held section soon.
 const ENQUEUE_SLICE: Duration = Duration::from_millis(250);
@@ -49,12 +51,15 @@ pub trait Around {
     fn stepped(&mut self, _w: Option<&Waiting>) {}
     /// With each waiting line a person reads, and the snapshot it was read from.
     fn line(&mut self, _w: &Waiting, _snap: Option<&Snapshot>) {}
+    /// In shadow, with what the queue would have done: start the run, or keep it for a reason.
+    fn would(&mut self, _what: &'static str) {}
 }
 
 /// Waits for `req`'s grant on `engine` until `end`, the run's `--timeout`, with `opts`'s
 /// `--no-wait`, and the signals `events` watches ending it; `around` is told of each step. A
 /// ticket that leaves the wait without a grant is withdrawn first. `--no-wait` makes one attempt
-/// once its ticket is published, within 1 s.
+/// once its ticket is published, within 1 s. In shadow it asks as any run does, tells `around` the
+/// answer and starts whatever it was, with no line.
 pub fn wait<'e>(
     engine: &'e Engine,
     (req, end): (&Request, Option<MonoNs>),
@@ -98,6 +103,7 @@ pub fn wait<'e>(
     }
     let waiting = RealClock.now().mono;
     let (mut line, mut next_line) = (WaitingLine::new(io), waiting);
+    let mut asked = !opts.shadow;
     loop {
         let now = RealClock.now().mono;
         let left = end.map(|end| gap(end, now));
@@ -105,12 +111,23 @@ pub fn wait<'e>(
             return leave(ticket, Waited::TimedOut);
         }
         let (w, read) = match step(&mut ticket, around, &mut sampler) {
-            (Ok(Step::Admitted(g)), _) => return Waited::Granted(g),
+            (Ok(Step::Admitted(g)), _) => {
+                if !asked {
+                    around.would("start");
+                }
+                return Waited::Granted(g);
+            }
             (Ok(Step::Waiting(w)), read) => (w, read),
             (Err(r), _) => return leave(ticket, Waited::Refused(r)),
         };
         let now = RealClock.now().mono;
-        if now >= next_line {
+        if !asked && (!passing(w.reason) || gap(now, waiting) >= SHADOW_ASKS) {
+            around.would(w.reason.text());
+            ticket.start_now();
+            asked = true;
+            continue;
+        }
+        if now >= next_line && !opts.shadow {
             let snap = engine.snapshot(Some(&mut sampler), || RealClock.now()).ok();
             let text = line.render(req, &w, gap(now, waiting), snap.as_ref());
             let _ = io.err(&text);
@@ -124,6 +141,13 @@ pub fn wait<'e>(
             return leave(ticket, Waited::Interrupted(sig));
         }
     }
+}
+
+/// Whether `why` says only that the queue has not decided yet: another client holds the section,
+/// the reading of the memory is not fresh, or a ticket published a moment ago is still ahead.
+fn passing(why: WaitReason) -> bool {
+    use WaitReason::{BehindTicket, MemoryRefresh, SectionBusy};
+    matches!(why, SectionBusy | MemoryRefresh | BehindTicket)
 }
 
 /// One step of `ticket`, `around` told before and after, and the monotonic clock it last read.

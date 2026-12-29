@@ -1,5 +1,5 @@
-//! A run's options made into its request: the label, the need and where it came from, and the
-//! `--restart` choice where a stop could reach the command.
+//! A run's options made into its request: the label, the need and where it came from, and whether a
+//! stop may reach the command.
 
 use std::path::Path;
 
@@ -10,10 +10,9 @@ use evenkeel_core::needs::{self, Entry};
 use evenkeel_core::runstats::{self, LabelStats};
 use evenkeel_core::spec::{Label, Mib, Request, cold_start_mib, format_mib};
 use evenkeel_core::store::Store;
-use evenkeel_sys::spawn::stdin_is_foreground_terminal;
 
 use super::label;
-use crate::cli::{RUN_USAGE, RunOpts, UsageError};
+use crate::cli::RunOpts;
 use crate::exit::Io;
 use crate::text::escaped;
 
@@ -34,23 +33,16 @@ pub enum NeedSource {
 
 /// A run's request, where its need came from, whether a stop round must never stop it (its
 /// label is `no_restart` in the needs file, or its command is a container client, which a stop
-/// would kill while its container goes on), and its label's counted runs, from the run's one
-/// read.
+/// would kill while its container goes on), whether one may (`--restart=yes`, or the label's
+/// `restart` in the needs file and no `--restart=no`), and its label's counted runs, from the run's
+/// one read.
 pub struct Asked {
     pub request: Request,
     pub source: NeedSource,
     pub no_restart: bool,
+    pub stoppable: bool,
     pub stats: LabelStats,
 }
-
-/// What a run that could be stopped and says nothing of `--restart` is told.
-const RESTART_MISSING: &str = "--restart is required: when memory runs short, evenkeel may kill \
-this command and run it again from scratch
-  --restart=yes  the command is safe to kill at any moment and to run again from scratch
-                 (tests, builds, linters, type checks)
-  --restart=no   anything that changes the world outside its own output (databases,
-                 migrations, deploys, pushes, sending messages, writing shared files)
-When unsure, --restart=no.";
 
 /// The request of the run `opts`: its label (`--label`, else the automatic one), its need
 /// (`--mem`, else the needs file's `mem` for the label, else what the label's last counted runs
@@ -91,21 +83,9 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
         request,
         source,
         no_restart,
+        stoppable: !no_restart && opts.restart.unwrap_or(entry.restart),
         stats,
     }
-}
-
-/// The usage error of a run `asked` that a stop round could reach and whose `opts` do not say
-/// `--restart`, checked before anything queues.
-pub fn restart_missing(opts: &RunOpts, asked: &Asked) -> Option<UsageError> {
-    if opts.restart.is_some() || asked.no_restart || stdin_is_foreground_terminal() {
-        return None;
-    }
-    let msg = Some(RESTART_MISSING.to_owned());
-    Some(UsageError {
-        msg,
-        usage: RUN_USAGE,
-    })
 }
 
 /// The notice of a run whose `need` is more than the machine of `total` has above what admission

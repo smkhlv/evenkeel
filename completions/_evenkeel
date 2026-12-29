@@ -6,7 +6,7 @@ local -a commands
 commands=(
   'run:run a command inside the budget'
   'status:show the budget, its holders and its queue'
-  'cancel:cancel a waiting request, or a run sent to another machine'
+  'cancel:cancel a waiting request'
   'start:start a waiting request now, out of turn'
   'move:change the place of a waiting request in the queue'
   'quiet:let no other job start while this one runs'
@@ -15,6 +15,7 @@ commands=(
   'stop:stop a running job by its hold id'
   'watch:switch the watchdog between observe and enforce on this machine'
   'memory:set how much memory admission keeps free on this machine'
+  'mode:switch this machine between deciding and only recording'
   'setup:print, or with --apply run, what installs the hook for the agents found'
   'doctor:check the state directory and the configuration'
   'stats:show what the recent runs of each label used'
@@ -35,9 +36,11 @@ curcontext="${curcontext%:*:*}:evenkeel-$cmd:"
 case $cmd in
   run)
     _arguments -S \
-      '--restart=[whether the command is safe to stop and run again]:restart:(yes no)' \
-      '--mem=[memory the command needs, such as 3G or 768M]:size:' \
       '--label=[a name for the request]:label:' \
+      '--mem=[memory the command needs, such as 3G or 768M]:size:' \
+      '--restart=[whether evenkeel may stop the command and run it again]:restart:(yes no)' \
+      '--shadow[start at once and record what the queue would have decided]' \
+      '--queued=[how long it already waited in another queue, such as 90s]:duration:' \
       '--timeout=[stop waiting after this long, such as 90s or 10m]:duration:' \
       '--on-timeout=[what to do when --timeout passes]:action:(run fail)' \
       '--no-wait[refuse unless the request is admitted at once]' \
@@ -69,6 +72,9 @@ case $cmd in
     ;;
   watch)
     _values 'watchdog mode' 'observe' 'enforce' 'config'
+    ;;
+  mode)
+    _values 'mode' 'shadow' 'decide'
     ;;
   setup)
     _arguments '--apply[run the commands it prints]'
