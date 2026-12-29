@@ -75,6 +75,9 @@ const BEFORE: [&str; 8] = [
     "cd", "pushd", "export", "set", "source", ".", "echo", "true",
 ];
 
+/// Commands of the shell itself that may give it another `PATH`.
+const SETS_PATH: [&str; 4] = ["source", ".", "eval", "unset"];
+
 /// The words of the command that a question about the command line `line` is about, as they are
 /// written but for the quotes: its first heavy one, else its first that does more than prepare for
 /// another.
@@ -145,7 +148,7 @@ impl Hook<'_> {
             .iter()
             .filter_map(|c| Some((c, self.place(line, c)?)));
         let heavy: Vec<(&Vec<Word>, Place)> = heavy.collect();
-        let me = self.evenkeel(line).filter(|_| !heavy.is_empty())?;
+        let me = (!heavy.is_empty()).then(|| self.evenkeel(line, &commands))??;
         let rules = (self.rules)();
         // A rule may be written for the command with its launchers, or without them.
         let spoken_of = |words: &[Word]| {
@@ -156,7 +159,8 @@ impl Hook<'_> {
         let ruled = |(words, place): &(&Vec<Word>, Place)| {
             (0..=place.program).any(|from| words.get(from..).is_none_or(spoken_of))
         };
-        if heavy.iter().any(ruled) {
+        // One may be for the whole line, such as `cd * && cargo test`.
+        if rules.speak_of(line) || heavy.iter().any(ruled) {
             return None;
         }
         let mut at: Vec<usize> = heavy.iter().map(|(_, place)| place.at).collect();
@@ -175,14 +179,19 @@ impl Hook<'_> {
         program.contains('/') || fixed.any(|d| runs(&d.join(program)))
     }
 
-    /// How `line` can call this very program: by its name when that is what `PATH` leads to and the
-    /// line leaves `PATH` alone, else by its path; `None` when that would need quoting. A relative
-    /// directory on `PATH` leads to another file in each project.
-    fn evenkeel(&self, line: &str) -> Option<String> {
+    /// How `line`, which runs `commands`, can call this very program: by its name when that is what
+    /// `PATH` leads to and the line leaves `PATH` alone, else by its path; `None` when that would need
+    /// quoting. A relative directory on `PATH` leads to another file in each project.
+    fn evenkeel(&self, line: &str, commands: &[Vec<Word>]) -> Option<String> {
+        let sets = |c: &Vec<Word>| {
+            c.first()
+                .is_some_and(|w| SETS_PATH.contains(&w.text.as_str()))
+        };
+        let same = !line.contains("PATH=") && !commands.iter().any(sets);
         let fixed = self.path.iter().take_while(|d| d.is_absolute());
         let found = fixed.map(|d| d.join("evenkeel")).find(|p| runs(p));
         let this = |p: PathBuf| p.canonicalize().ok() == self.me.canonicalize().ok();
-        if found.is_some_and(this) && !line.contains("PATH=") {
+        if same && found.is_some_and(this) {
             return Some("evenkeel".into());
         }
         let plain = |b: &u8| b.is_ascii_alphanumeric() || b"/._-+".contains(b);
@@ -337,6 +346,15 @@ mod tests {
                 "export PATH=/y:$PATH; cargo test",
                 "export PATH=/y:$PATH; # cargo test",
             ),
+            (
+                "source ./env.sh && cargo test",
+                "source ./env.sh && # cargo test",
+            ),
+            (". ./env.sh; cargo test", ". ./env.sh; # cargo test"),
+            (
+                "eval \"$(tool env)\" && cargo test",
+                "eval \"$(tool env)\" && # cargo test",
+            ),
         ] {
             let want = by_path(&want.replace('@', "evenkeel run --").replace('#', "@"));
             assert_eq!(hook.rewrite(line), Some(want), "{line}");
@@ -382,6 +400,12 @@ mod tests {
             ("Bash(nice *)", "nice cargo test", true),
             ("Bash(cargo test *)", "\"cargo\"  test", true),
             ("Bash(cargo publish *)", "cargo test", false),
+            ("Bash(cd * && cargo test *)", "cd a && cargo test", true),
+            (
+                "Bash(cargo test * && git *)",
+                "cargo test -p x && git push",
+                true,
+            ),
         ] {
             let rules = || Rules::only(rule);
             let hook = Hook {

@@ -33,9 +33,18 @@ struct Scan<'a> {
     /// In how many parentheses the command here stands.
     deep: usize,
     found: Vec<Vec<Word>>,
-    /// The here-documents whose text starts after this line: the line that ends each, and whether
-    /// the tabs before it do not count.
-    bodies: Vec<(String, bool)>,
+    /// The here-documents whose text starts after this line.
+    bodies: Vec<Body>,
+}
+
+/// The text of a here-document.
+struct Body {
+    /// The line that ends it.
+    end: String,
+    /// The tabs a line starts with do not count.
+    tabs: bool,
+    /// That line was quoted, and a backslash at the end of one in the text is only that.
+    quoted: bool,
 }
 
 /// The most parentheses a command may stand in: each takes its part of the stack.
@@ -124,20 +133,33 @@ impl Scan<'_> {
         self.s.get(self.i..)?.iter().position(|&b| b == c)
     }
 
-    /// Passes over the texts of the here-documents, each to its last line.
+    /// Passes over the texts of the here-documents, each to its last line. A line that goes on in the
+    /// next after a backslash is one with it; where such a one is the last, shells disagree.
     fn pass_bodies(&mut self) -> Option<()> {
-        for (end, tabs) in std::mem::take(&mut self.bodies) {
+        for body in std::mem::take(&mut self.bodies) {
+            let (mut line, mut joined) = (Vec::new(), false);
             loop {
                 let rest = self.s.get(self.i..).filter(|r| !r.is_empty())?;
                 let len = self.to(b'\n').unwrap_or(rest.len());
-                let mut line = rest.get(..len)?;
-                while let (true, Some((b'\t', l))) = (tabs, line.split_first()) {
-                    line = l;
+                let mut part = rest.get(..len)?;
+                while let (true, Some((b'\t', p))) = (body.tabs, part.split_first()) {
+                    part = p;
                 }
                 self.i += (len + 1).min(rest.len());
-                if line == end.as_bytes() {
+                let slashes = part.iter().rev().take_while(|b| **b == b'\\').count();
+                if !body.quoted && slashes % 2 == 1 {
+                    line.extend_from_slice(part.get(..part.len() - 1)?);
+                    joined = true;
+                    continue;
+                }
+                line.extend_from_slice(part);
+                if line == body.end.as_bytes() {
+                    if joined {
+                        return None;
+                    }
                     break;
                 }
+                (line, joined) = (Vec::new(), false);
             }
         }
         Some(())
@@ -159,7 +181,12 @@ impl Scan<'_> {
             self.i += 2 + usize::from(tabs);
             self.blanks();
             let end = self.word().filter(|w| w.exact)?;
-            self.bodies.push((end.text, tabs));
+            let raw = self.s.get(end.at..self.i)?;
+            self.bodies.push(Body {
+                end: end.text,
+                tabs,
+                quoted: raw.iter().any(|b| b"'\"\\".contains(b)),
+            });
             return Some(());
         } else if !self.process()? {
             self.i += 1 + usize::from(matches!(self.at(1), b'<' | b'>' | b'&' | b'|'));
@@ -362,6 +389,12 @@ mod tests {
             ),
             ("cat <<-E && b\n\tx\n\tE\nc", "cat | b | c"),
             ("cat <<A <<B; b\nx\nA\ny\nB\nc", "cat | b | c"),
+            // The first `E` is part of the line before it.
+            ("cat <<E\nx \\\nE\na\nE\nb", "cat | b"),
+            ("cat <<-E\n\tx \\\n\tE\n\ta\n\tE\nb", "cat | b"),
+            ("cat <<E\nx \\\\\nE\na", "cat | a"),
+            ("cat <<'E'\nx \\\nE\na", "cat | a"),
+            ("cat <<\\E\nx \\\nE\na", "cat | a"),
             ("cat <<EOF\nno end of it: $(\n\"\nEOF", "cat"),
             (
                 "echo \"it's\" \"a \\\" b\" \"$'\" c",
@@ -394,6 +427,10 @@ mod tests {
             "a ${X:-\"}\"}",
             "cat <<EOF\nx",
             "cat <<$X\nx\n$X",
+            "cat <<E\nx\n\\\nE\na",
+            "cat <<-E\n\\\n\tE\na\n\tE",
+            "cat <<EF\nx\nE\\\nF\na",
+            "cat <<E\nx\\",
             "cat <<EOF $(b\nc)\nEOF",
             "a >",
             "a \\",

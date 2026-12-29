@@ -9,31 +9,38 @@ use evenkeel_core::config::Paths;
 use super::shell::Word;
 
 /// A heavy command: its first words, each any of the names between bars; what one of its other
-/// words has to be, if anything; and what none of them may be.
+/// words has to be, if anything; and what none of them may be, since then it serves, watches or only
+/// says something. There a word counts by its part after the last colon, `*` stands for the start of a
+/// name, and an option counts with a value too unless that is `false`.
 struct Shape(&'static str, &'static str, &'static str);
 
-const SHAPES: [Shape; 23] = [
+const SHAPES: [Shape; 24] = [
     Shape(
         "cargo test|t|nextest|build|b|clippy|check|c|bench|doc|miri|llvm-cov",
         "",
         "",
     ),
     Shape("gradlew|gradle", "", LIGHT_GRADLE),
-    Shape("mvn|mvnw", "compile|test|package|verify|install", ""),
+    Shape(
+        "mvn|mvnw",
+        "compile|test|package|verify|install",
+        "run|dev|start",
+    ),
     Shape("xcodebuild", "", LIGHT_XCODE),
     Shape("swift build|test", "", "--show-bin-path|list"),
     Shape("go test|build|vet", "...", ""),
-    Shape("npm|pnpm|yarn|bun test|t|build", "", ""),
-    Shape("npm|pnpm|yarn|bun run test|build", "", ""),
-    Shape("npx|bunx|pnpx jest|vitest|tsc|webpack|turbo", "", ""),
-    Shape("npx|bunx|pnpx next|vite|playwright build|test", "", ""),
-    Shape("jest|vitest|tsc|webpack", "", ""),
-    Shape("turbo run|build|test", "", "dev"),
-    Shape("pytest", "-n|--numprocesses", ""),
-    Shape("python|python3 pytest", "-n|--numprocesses", ""),
-    Shape("uv|poetry run pytest", "-n|--numprocesses", ""),
+    Shape("npm|pnpm|yarn|bun test|t|build", "", SCRIPT),
+    Shape("npm|pnpm|yarn|bun run test|build", "", SCRIPT),
+    Shape("jest", "", "--watch|--watchAll"),
+    Shape("vitest", "", "watch|dev|--watch|-w|--ui"),
+    Shape("tsc", "", "--watch|-w"),
+    Shape("webpack", "", "watch|serve|--watch|-w"),
+    Shape("next|vite build", "", "--watch|-w"),
+    Shape("playwright test", "", "--ui|--debug"),
+    Shape("turbo run|build|test", "", "watch|dev|serve|start"),
+    Shape("pytest", "-n|--numprocesses", "-f|--looponfail"),
     Shape("bazel|bazelisk|buck2 build|test|coverage", "", ""),
-    Shape("make|gmake", "-j|--jobs", ""),
+    Shape("make|gmake", "-j|--jobs", "run|serve|watch|dev|start"),
     Shape("ninja", "", "-t"),
     Shape("cmake", "--build", ""),
     Shape("dotnet build|test|publish", "", ""),
@@ -43,12 +50,17 @@ const SHAPES: [Shape; 23] = [
 ];
 
 const LIGHT_GRADLE: &str = "tasks|projects|properties|dependencies|dependencyInsight|help|init|\
-    wrapper|run|bootRun|signingReport|--stop|--status|-t|--continuous|-v";
+    wrapper|run|*Run|*Dev|runIde|runClient|runServer|signingReport|--stop|--status|-t|--continuous|\
+    -v|-m|--dry-run";
 const LIGHT_XCODE: &str = "-list|-version|-usage|-help|-showsdks|-showdestinations|-showTestPlans|\
     -showBuildSettings|-exportArchive|-exportLocalizations|-importLocalizations|-downloadPlatform|\
     -runFirstLaunch|-checkFirstLaunchStatus";
-/// No command with one of these is heavy: it serves, watches or only says something.
-const NEVER: &str = "--watch|--watchAll|-w|--help|-h|--version|-V|serve|dev";
+/// A package's script by its name, and its options: npm's own `-w` names a workspace.
+const SCRIPT: &str = "watch|dev|ui|--watch|--watchAll|--ui";
+/// No command with one of these is heavy: it only says something.
+const NEVER: &str = "--help|-h|--version|-V";
+/// Programs that run the tool named after them: `npx jest` is as heavy as `jest`.
+const RUNNERS: [&str; 3] = ["npx|bunx|pnpx", "uv|poetry run", "python|python3"];
 
 /// What the configuration says of its own commands: `[hook]`, with `heavy` and `light`, each a
 /// list of a command's first words such as `"just ci"`.
@@ -92,20 +104,36 @@ pub fn heavy(words: &[Word], own: &Own) -> bool {
     if starts(&own.light) {
         return false;
     }
+    let tool = RUNNERS.iter().find_map(|r| {
+        let after = starts_as(&texts, r.split(' '))?.into_iter();
+        Some(after.skip_while(|w| w.starts_with('-')).collect())
+    });
+    let tool: Vec<&str> = tool.unwrap_or_else(|| texts.clone());
     let shaped = |Shape(first, any, none): &Shape| {
-        let Some(rest) = starts_as(&texts, first.split(' ')) else {
+        let Some(rest) = starts_as(&tool, first.split(' ')) else {
             return false;
         };
-        let has = |list: &str, is: fn(&str, &str) -> bool| {
-            (list.split('|').filter(|l| !l.is_empty())).any(|l| rest.iter().any(|w| is(w, l)))
+        let has = |list: &str, words: &[&str], is: fn(&str, &str) -> bool| {
+            (list.split('|').filter(|l| !l.is_empty())).any(|l| words.iter().any(|w| is(w, l)))
         };
-        // A Gradle task may be named with its project: `:app:run`.
-        let is = |w: &str, l: &str| w == l || w.rsplit(':').next() == Some(l);
-        (any.is_empty() || has(any, |w, l| w.starts_with(l) || w.ends_with(l)))
-            && !has(none, is)
-            && !has(NEVER, |w, l| w == l)
+        let part = |w: &str, l: &str| w.starts_with(l) || w.ends_with(l);
+        let args = tool.get(1..).unwrap_or_default();
+        (any.is_empty() || has(any, &rest, part))
+            && !has(none, args, says)
+            && !has(NEVER, args, |w, l| w == l)
     };
     starts(&own.heavy) || SHAPES.iter().any(shaped)
+}
+
+/// Whether the argument `word` is what `name` in a shape's last list says: a Gradle task may be named
+/// with its project, `:app:run`, and a package's script with what it does, `test:watch`.
+fn says(word: &str, name: &str) -> bool {
+    let last = word.rsplit(':').next().unwrap_or(word);
+    if let Some(end) = name.strip_prefix('*') {
+        return last.ends_with(end);
+    }
+    let value = word.strip_prefix(name).and_then(|v| v.strip_prefix('='));
+    word == name || last == name || value.is_some_and(|v| v != "false")
 }
 
 /// The words of `texts` after the first ones, when those are as `first` says: each one of the names
@@ -153,7 +181,8 @@ mod tests {
 
     /// The builds and test runs that fill a machine, however their program is named, and what only
     /// looks like one: it lists, serves, watches, or is another program with such an argument.
-    /// Mutations: match a program anywhere in the line; leave out what serves.
+    /// Mutations: match a program anywhere in the line; leave out what serves; look for it only after the
+    /// command's first words; take any value of an option for `true`; look at `npx` and not at its tool.
     #[test]
     fn what_is_heavy() {
         let own = Own::default();
@@ -171,6 +200,15 @@ mod tests {
             "npm run test:unit",
             "npx tsc --noEmit",
             "npx playwright test",
+            "npx jest --watchAll=false --ci",
+            "npx jest -w 4",
+            "npx -y vitest run --watch=false",
+            "bunx turbo run build --filter=web",
+            "npm run build -w packages/app",
+            "cargo test serve",
+            "cargo test -p dev watch::tests",
+            "make -j8 -w",
+            "uv run pytest -n 4",
             "pytest -n 8 tests",
             "python3 -m pytest -n4",
             "make -j8 all",
@@ -196,6 +234,25 @@ mod tests {
             "npm run dev",
             "npm start",
             "npx vitest --watch",
+            "npx vitest watch",
+            "npx vitest --ui",
+            "npx jest --watchAll=true",
+            "npx playwright test --ui",
+            "npx turbo watch build",
+            "npx turbo run build dev",
+            "npm run test:watch",
+            "pnpm run test:ui",
+            "yarn test --watch",
+            "webpack watch",
+            "npx webpack serve",
+            "npx vite build --watch",
+            "./gradlew quarkusDev",
+            "gradle appRun",
+            "./gradlew :web:jsBrowserDevelopmentRun",
+            "./gradlew check --dry-run",
+            "mvn install spring-boot:run",
+            "make -j8 serve",
+            "pytest -n 4 -f",
             "tsc -w",
             "pytest tests/one.py",
             "make clean",

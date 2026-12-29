@@ -59,13 +59,23 @@ leaves alone:
 - a line it does not fully understand, such as one with a `case`, a function or a syntax error, and a script
   passed as text (`bash -c '…'`);
 - a command with `EVENKEEL_HOOK=off` in front of it;
-- servers and watchers (`npm run dev`, `vitest --watch`);
-- a command that a deny or ask rule of yours is about, in any of Claude Code's settings files. It cannot see
-  rules given on Claude Code's command line (`--settings`, `--disallowedTools`), and where a device manager
-  sets the rules it leaves every command alone.
+- servers and watchers (`npm run dev`, `npm run test:watch`, `vitest --watch`);
+- a command, or a whole line, that a deny or ask rule of yours is about, in any of Claude Code's settings files.
+  It cannot see rules given on Claude Code's command line (`--settings`, `--disallowedTools`), and where a device
+  manager sets the rules it leaves every command alone.
 
 Which commands are heavy is in `crates/evenkeel/src/cmd/hook/shapes.rs`; `[hook]` in `config.toml` adds
 your own and takes some out.
+
+Three things are different for a command that the hook has changed:
+
+- **Its time limit is the longest that Claude Code allows,** 10 minutes unless you changed that, whatever limit the
+  agent chose. The wait for a turn counts towards it, and a command must not be ended because it waited. So one
+  that hangs in the foreground is ended later than the agent meant.
+- **An alias or a function of your shell is not used.** evenkeel starts the program of that name. If your
+  `cargo` is an alias with options, put them into Cargo's own configuration.
+- **`$!` is the pid of evenkeel** when the command was started with `&`. `kill` reaches the command through it;
+  `kill -9` ends evenkeel alone, and the command goes on.
 
 **Allow rules.** The rules are checked against the command as the hook returns it. A rule that allows
 `./gradlew` does not cover `evenkeel run -- ./gradlew check`. Add the narrow one,
