@@ -143,6 +143,34 @@ fn state(pid: i32) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// `evenkeel stop` ends an ordinary run, which the watchdog may not stop, and its command with it, and
+/// nothing starts it again. Mutation: ask for a victim, and it refuses.
+#[test]
+fn a_run_that_nobody_marked_can_be_stopped_by_name() {
+    let s = Scratch::new("signals-stop");
+    let mut cmd = s.command();
+    cmd.args(["run", "--label", "plain", "--", "/bin/sh", "-c"]);
+    // It ends with the directory too, so that a test that fails leaves nothing running.
+    let script = "echo $$ > pid; while test -e pid; do sleep 0.02; done";
+    cmd.arg(script).current_dir(&s.0);
+    let run = support::Run {
+        child: std::cell::RefCell::new(cmd.spawn().unwrap()),
+        err: s.path("err"),
+        release: s.path("release"),
+    };
+    let command = pid_in(&s.path("pid"));
+    let hold = s.hold_of("plain").unwrap();
+    assert!(!hold.1.victim);
+    let id = evenkeel_core::store::side::hold_id(&hold.0).unwrap();
+    let out = s.command().args(["stop", &id.format()]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(run.exited(support::BOUND), Some(143));
+    assert_eq!(state(command), None);
+    let (runs, _) = s.store().read_runs().ok().unwrap();
+    let ends: Vec<_> = runs.iter().map(|r| (r.exit, r.stops)).collect();
+    assert_eq!(ends, [(143, 0)]);
+}
+
 /// Whether `pid` is stopped.
 fn stopped(pid: i32) -> bool {
     state(pid).is_some_and(|s| s.starts_with('T'))

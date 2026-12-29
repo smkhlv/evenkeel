@@ -166,7 +166,7 @@ The watchdog, from the newest shared sample.
 | `target_mib` | int | present while its run applies a target set with `evenkeel trim --to`: `need_mib` is at least this, and rises above it with what the command uses, up to `asked_mib` |
 | `forced` | bool | its run started at once on a `evenkeel start` request, whatever the room: `need_mib` is still its full need, so `mem.room_mib` may be below 0 |
 | `quiet` | bool | marked with `evenkeel quiet`: while it runs no other job is admitted, and every waiting ticket waits for it to end |
-| `no_stop` | bool | marked with `evenkeel no-stop`: no stop round lists it |
+| `no_stop` | bool | marked with `evenkeel no-stop`: no stop round lists it, and `evenkeel stop` refuses it |
 | `footprint_mib` | int | what its run last measured |
 | `stops` | int | how many times it was stopped |
 | `owner_exited` | bool | the owner exited while a descendant that inherited the hold's descriptor keeps the reservation, or the `pid` is 0 or 1, never a run's; always false when the process table could not be read |
@@ -186,10 +186,10 @@ from its name: `pid` and `start_ns` from the name, `need_mib` the cold start nee
 and what its body would supply at its zero value: `label` empty, `arrival_ns`, `footprint_mib` and
 `typical_s` 0, so `left_s` null and `stoppable` false. It is not counted in `ignored`.
 
-`stoppable` is a convenience, not a control: it prevents nothing. It is true where the hold's body
-marks it a victim (its run is restartable, its command has a process group of its own and is not
-container work), its command has not exited, and `status` read the process table and found a
-process `pid`, never 0 or 1, that started no later than `start_ns`, with a second's slack. It does not show that
+`stoppable` is a convenience, not a control: it prevents nothing. It is true where the hold is not marked
+do-not-stop, its command has not exited, and `status` read the process table and found a
+process `pid`, never 0 or 1, that started no later than `start_ns`, with a second's slack. It does not
+say that the watchdog may stop the run, which only a restartable one allows. It does not show that
 this process is a `evenkeel run`, that it holds the hold's lock, or that it is still the same
 process when a signal goes out. A `pid` means something only on the host that printed it, so a `status --json` read
 over `ssh` names processes on that host. When `status` cannot be sure,
@@ -197,10 +197,10 @@ over `ssh` names processes on that host. When `status` cannot be sure,
 
 A reader that stops a run whose hold is `stoppable` reads `status --json` again just before and
 matches the hold by `name`, then sends `SIGTERM` to `pid` and nothing else: `evenkeel run` relays it
-to its command's own process group, which a `stoppable` run always has. A `SIGKILL` ends
-`evenkeel run` alone; its command keeps running and keeps the reservation (`owner_exited` then
-shows it). A run stopped this way is not restarted, though `stoppable` asks for a restartable run:
-only the watchdog's own stops restart it. `evenkeel stop <hold-id>` is such a reader on the host
+to its command, and to the whole process group of one that has a group of its own, as a restartable
+run's does away from a terminal. A `SIGKILL` ends `evenkeel run` alone; its command keeps running and
+keeps the reservation (`owner_exited` then shows it). A run stopped this way is not restarted: only the
+watchdog's own stops restart one. `evenkeel stop <hold-id>` is such a reader on the host
 that runs the hold: it makes these checks itself, reading the process table just before the
 signal, and refuses (exit 75) when it cannot read it.
 

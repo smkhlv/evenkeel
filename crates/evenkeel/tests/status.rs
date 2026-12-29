@@ -248,7 +248,9 @@ fn the_document_has_every_kept_key_and_no_other() {
     assert_eq!(tickets[1]["label"], "second\x1b]0;x\x07");
     let got = [
         &holds[0]["no_cpu_s"],
+        // Marked do-not-stop, though a victim; and no victim, which only the watchdog minds.
         &holds[0]["stoppable"],
+        &holds[1]["stoppable"],
         &holds[1]["target_mib"],
         &doc["section"]["holder"]["pid"],
         &doc["start_requests"][0]["unanswered"],
@@ -257,8 +259,9 @@ fn the_document_has_every_kept_key_and_no_other() {
         &doc["machine"],
     ];
     let cpus = std::thread::available_parallelism().unwrap().get();
-    let want: [Value; 8] = [
+    let want: [Value; 9] = [
         1800.into(),
+        false.into(),
         true.into(),
         1000.into(),
         me.into(),

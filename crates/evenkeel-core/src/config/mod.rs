@@ -12,7 +12,7 @@ pub mod file;
 pub mod paths;
 pub mod rule;
 
-pub use file::{Config, Machine, Mode, Settings, machine, read};
+pub use file::{Config, Machine, Mode, Settings, machine, passed_over, read};
 pub use paths::{Paths, paths, plugin_dir};
 pub use rule::{Rule, Slots};
 

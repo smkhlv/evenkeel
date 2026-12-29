@@ -42,11 +42,16 @@ changed before that is in its own
 - The line about memory at the end of a run is shown only where memory decides: under the memory rule, or after a run was
   stopped for it.
 - **The hook is part of the program** (`evenkeel hook`) and needs no Python. It puts `evenkeel run --` in front of heavy
-  commands by itself, where Robosled's refuses the command and offers another. It keeps out of the way where the agent's
-  own rules deny or ask about a command.
+  commands by itself, where Robosled's refuses the command and offers another. It reads a line as the shell does, and
+  leaves alone what it does not fully understand, servers and watchers, and what the agent's own rules deny or ask about.
 - The process that waits for its turn or watches a run gives up a queue whose lock a stopped client holds for 120 s.
 - **A run inside another's command** is recognised also when the command cleared its environment, and when a build daemon
   started it for the command. Before, it waited for the slot of the run that waited for it.
+- **`evenkeel stop` ends any run that is named to it,** unless it is marked do-not-stop. Before, it refused every run that
+  the watchdog may not stop, which here is nearly all of them. `stoppable` in `status --json` follows.
+- **`evenkeel doctor` also looks at `needs.toml`,** names every table and key in the two settings files that means
+  nothing, a damaged run log, and a process that keeps the queue to itself. A run that such a process keeps out says so
+  after 10 seconds.
 - The label that a command gets by itself, and what the model knows it by, are those of the command that launchers run,
   also when they have options: `timeout -k 5 600 make` is `make`. Homebrew's `gtimeout` counts too.
 - A command starts as from a shell: what the caller has at descriptor 3, such as the job server of `make -j`, stays there; a

@@ -1,22 +1,26 @@
 //! `evenkeel doctor [--clear] [--reset]`: the state directory, its filesystem, its permissions,
-//! its format, the configuration, the degraded record and the readings the watchdog stands on,
-//! each checked and reported; then, for information only, the plugin in Claude Code when that is on
-//! `PATH`, and the program its hook calls. `--clear` removes the degraded record; `--reset` recreates the
-//! directory as this format when nothing in it is live (`Engine::reset` does the removing).
+//! its format, the configuration and the needs file, the degraded record, the readings the watchdog
+//! stands on, who keeps the queue to itself, the run log and what was learned from it, each checked and
+//! reported; then, for information only, the plugin in Claude Code when that is on `PATH`, and the
+//! program its hook calls. `--clear` removes the degraded record; `--reset` recreates the directory as
+//! this format when nothing in it is live (`Engine::reset` does the removing).
 
 use std::io::ErrorKind::NotFound;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
-use evenkeel_core::config::{self, paths::STATE_DIR_ENV};
+use evenkeel_core::config::{self, Paths, paths::STATE_DIR_ENV};
 use evenkeel_core::engine::Engine;
 use evenkeel_core::engine::errors::Refusal;
 use evenkeel_core::engine::report::Snapshot;
 use evenkeel_core::errors::{Op, StateError};
+use evenkeel_core::learn::LEAST_RUNS;
 use evenkeel_core::memsample::{self, Reading, Sampler};
+use evenkeel_core::needs;
 use evenkeel_core::spare::Spare;
-use evenkeel_core::spec::{FORMAT, Mib, Pid, ProcRoot, format_mib};
+use evenkeel_core::spec::{FORMAT, Mib, Pid, ProcRoot, WallNs, format_mib};
+use evenkeel_core::store::Store;
 use evenkeel_core::store::degraded::DegradedRecord;
 use evenkeel_core::store::format::FormatState;
 use evenkeel_core::store::section::Busy;
@@ -24,11 +28,12 @@ use evenkeel_sys::fs::{Dir, FsKind};
 use evenkeel_sys::spawn::is_executable;
 
 use crate::cli::DoctorOpts;
+use crate::cmd::learn;
 use crate::cmd::setup::{self, Installed, PLUGIN, PluginState};
 use crate::cmd::status::{degraded_since, unread};
 use crate::exit::{ExitStatus, Io};
-use crate::support::{RealClock, ignored_text, refusal, section_holder_text, since};
-use crate::text::{duration_text, escaped, label_text, plural};
+use crate::support::{RealClock, ignored_text, refusal, section_holder_text, since, stuck_text};
+use crate::text::{count, duration_text, escaped, label_text, plural};
 
 /// How long `--clear` waits to enter the admission section.
 const CLEAR_WAIT: Duration = Duration::from_secs(2);
@@ -281,6 +286,7 @@ fn findings(f: &mut Findings) -> ExitStatus {
             });
         }
     }
+    settings(f, &paths);
     let fix = "`evenkeel doctor --clear` removes";
     f.line(match &snap.degraded {
         None => "degraded: no".into(),
@@ -292,18 +298,28 @@ fn findings(f: &mut Findings) -> ExitStatus {
         }
     });
     readings(f, &snap, &mut sampler);
-    if snap.section.held {
-        let holder = section_holder_text(&snap.section, snap.now.wall);
-        f.line(format!("admission section: {holder}"));
+    match stuck_text(&snap.section, snap.now.wall) {
+        Some(why) => f.problem(format!("admission section: {why}")),
+        None if snap.section.held => {
+            let holder = section_holder_text(&snap.section, snap.now.wall);
+            f.line(format!("admission section: {holder}"));
+        }
+        None => {}
     }
     for h in snap.holds.iter().filter(|h| h.owner_exited == Some(true)) {
         // A designed state, not a problem: the command keeps its inherited grant.
+        let file = h.name.format().unwrap_or_default();
+        let file = paths.state_dir.join("holds").join(file);
         f.line(format!(
-            "note: a hold whose owner exited is held by a descendant ({}, pid {}); its \
-             reservation frees when that process exits",
+            "note: {}: its evenkeel, pid {}, has exited, and a process that its command left behind \
+             keeps the hold, which frees when that process ends; `lsof {}` names it",
             label_text(h.label.as_bytes()),
-            h.pid.get()
+            h.pid.get(),
+            escaped(quoted(file.as_os_str().as_bytes()))
         ));
+    }
+    if exists {
+        learned(f, &paths, snap.now.wall);
     }
     let ignored = ignored_text(&snap.ignored);
     if !ignored.is_empty() {
@@ -329,6 +345,84 @@ fn problems(f: &mut Findings) -> Option<ExitStatus> {
         f.line(format!("{n} {} found", plural(n, "problem", "problems")));
         ExitStatus::Problem
     })
+}
+
+/// What the configuration and the needs file say without any effect, which a run says of its own
+/// label's entry at most.
+fn settings(f: &mut Findings, paths: &Paths) {
+    let shown = |p: &Path| escaped(p.as_os_str().as_bytes());
+    for why in config::passed_over(paths) {
+        let file = shown(&paths.config_file);
+        f.problem(format!("configuration {file}: {}", escaped(why)));
+    }
+    let (file, over) = (
+        shown(&paths.needs_file),
+        needs::passed_over(&paths.needs_file),
+    );
+    for why in &over {
+        f.problem(format!("needs file {file}: {}", escaped(why)));
+    }
+    if over.is_empty() {
+        let state = match missing(&paths.needs_file) {
+            true => "absent",
+            false => "present",
+        };
+        f.line(format!("needs file: {file} ({state})"));
+    }
+}
+
+/// The run log and what was learned from it. A few lines cut short, by a full disk or a lost machine,
+/// are no problem, and what can no longer be read of the rest the next runs make anew.
+fn learned(f: &mut Findings, paths: &Paths, now: WallNs) {
+    let Ok(Some(store)) = Store::open_read_only(&paths.state_dir) else {
+        return;
+    };
+    let (runs, bad) = match store.read_runs() {
+        Ok(read) => read,
+        Err(e) => return f.problem(format!("run log: {}", escaped(e.text()))),
+    };
+    let (known, log) = (count(runs.len(), "run"), paths.state_dir.join("log"));
+    match bad {
+        0 => f.line(format!("run log: {known}")),
+        _ if bad * 10 > runs.len() => f.problem(format!(
+            "run log: {} in {} cannot be read, beside {known}: something damaged it",
+            count(bad, "line"),
+            escaped(log.as_os_str().as_bytes())
+        )),
+        _ => f.line(format!(
+            "run log: {known}, and {} that cannot be read",
+            count(bad, "line")
+        )),
+    }
+    let damaged = |name: &str| !missing(&log.join(name));
+    f.line(match store.read_model() {
+        Some(m) => {
+            let at = WallNs((m.at_s * 1e9) as i64);
+            let (kind, age) = (learn::name(m.kind), duration_text(since(now, at)));
+            format!(
+                "model: {kind}, learned from {} {age} ago",
+                count(m.runs, "run")
+            )
+        }
+        None if damaged("model.json") => "note: log/model.json cannot be read; the history alone \
+             decides until the next runs have made it anew"
+            .into(),
+        None => format!("model: none yet, the history alone decides; it takes {LEAST_RUNS} runs"),
+    });
+    if store.known_words_key().is_none() && damaged("words.key") {
+        f.line(
+            "note: log/words.key cannot be read; the next run makes a new one, and commands are told \
+             from each other anew",
+        );
+    }
+    for label in needs::labels(&paths.needs_file) {
+        if !runs.iter().any(|r| r.label.as_bytes() == label.as_bytes()) {
+            let label = label_text(label.as_bytes());
+            f.line(format!(
+                "note: the needs file names {label}, a label that no recorded run has"
+            ));
+        }
+    }
 }
 
 /// Whether each reading the watchdog stands on can be read, and the age of the newest machine
@@ -431,14 +525,18 @@ fn filesystem(dir: &Path) -> Result<(), StateError> {
     }
 }
 
+/// `path` as one word for a shell. No backslash: the terminal's escaping would double it.
+fn quoted(path: &[u8]) -> String {
+    let path = String::from_utf8_lossy(path).replace('\'', r#"'"'"'"#);
+    format!("'{path}'")
+}
+
 /// The state error that kept the directory from being read. A state directory open to group or
 /// others is named with the `chmod` that closes it.
 fn permissions_problem(e: &StateError, dir: &Path) -> String {
     let fix = match e {
         StateError::Mode { path, .. } if path.as_slice() == dir.as_os_str().as_bytes() => {
-            // No backslash: the terminal's escaping would double it.
-            let quoted = String::from_utf8_lossy(path).replace('\'', r#"'"'"'"#);
-            format!("; `chmod go= '{quoted}'` fixes it")
+            format!("; `chmod go= {}` fixes it", quoted(path))
         }
         _ => String::new(),
     };

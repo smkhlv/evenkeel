@@ -95,6 +95,9 @@ fn an_agent_asks_while_others_run() {
         lines[0], "label     make@there, 4 runs recorded",
         "{estimate}"
     );
+    // Three runs took a minute and one ten.
+    let ran = "run time  usually 1m00s; 9 of 10 runs take no longer than 10 min";
+    assert_eq!(lines[1], ran);
     assert_eq!(lines[2], "memory    1 GiB, which 9 of 10 runs stay under");
     let start = "start     in about 10 min: 2 of 2 slots are taken; holders: gate pid ";
     assert!(lines[4].starts_with(start), "{estimate}");

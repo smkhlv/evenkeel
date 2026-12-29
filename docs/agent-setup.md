@@ -123,6 +123,9 @@ A command that starts at once prints nothing of evenkeel's. Otherwise there are 
 
 - `evenkeel: waiting for a slot: position 2 (40s); 2 of 2 slots are taken; holders: …`: it waits its turn. It
   must not be started again.
+- `evenkeel: waiting to join the queue: pid 4711 has kept the queue to itself for 12s; …`: another evenkeel was
+  stopped at the wrong moment. The run waits up to two minutes for it and then goes on without the
+  queue, one heavy command at a time. Tell the user.
 - `evenkeel: gradlew check@app was slow: it took 14m56s, usually 4m11s …; 1.7 heavy runs went on beside it …`:
   the run is over, and this is why it took long.
 - `evenkeel: … was slow …; its record does not say why`: nothing in the record explains it.

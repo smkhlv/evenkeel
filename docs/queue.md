@@ -128,7 +128,7 @@ These are for people. An agent should ask first: the queue belongs to everybody.
 | `evenkeel start <id>` | Starts a waiting command now, whatever runs |
 | `evenkeel cancel <id>` | Takes a waiting command out; it exits with 75 |
 | `evenkeel quiet <id>` | While this command runs, no other starts: for a measurement |
-| `evenkeel stop <id>` | Ends a running command with SIGTERM |
+| `evenkeel stop <id>` | Ends a running command: it gets a SIGTERM, as from `kill` |
 
 `evenkeel status` shows the ids.
 
@@ -137,7 +137,8 @@ These are for people. An agent should ask first: the queue belongs to everybody.
 evenkeel stops nothing by itself. Only a command that somebody marked as safe to run again, with `--restart=yes`
 or `restart = true` in `needs.toml`, may be stopped when the machine loses much of its time to memory. The newest
 goes first, waits, and runs again from the start; after the third time evenkeel gives up and says so. Mark tests
-and builds, never something that changes the world outside its own output.
+and builds, never something that changes the world outside its own output. A command so marked that you start with
+`&` at a terminal cannot read from it later, not even after `fg`.
 
 ## When evenkeel itself breaks
 

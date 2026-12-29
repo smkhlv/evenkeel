@@ -60,8 +60,12 @@ struct Doc {
     label: String,
     /// The label's recorded runs that count.
     runs: usize,
-    /// How long it takes; null when nothing says.
+    /// How long the queue expects it to take; null when nothing says.
     ran_s: Option<u64>,
+    /// That is the model's forecast; else nine of ten of the label's runs took no longer.
+    by_model: bool,
+    /// How long the label's runs usually took; null when there is none.
+    usual_s: Option<u64>,
     /// The memory nine of ten of its runs stayed under; null when none was measured.
     peak_mib: Option<u64>,
     /// It takes no slot and waits for none.
@@ -87,6 +91,9 @@ impl Doc {
             label: label_text(req.label.as_bytes()),
             runs: stats.runs,
             ran_s: Some(req.typical_s).filter(|&s| s > 0),
+            by_model: asked.by_model,
+            usual_s: runstats::median_of(stats.window.iter().map(|r| r.ran_s))
+                .map(|s| s.ceil() as u64),
             peak_mib: runstats::peak_need_of(stats).map(|m| m.0),
             light: req.light,
             shadow: snap.shadow,
@@ -96,10 +103,16 @@ impl Doc {
     }
 
     fn human(&self, snap: &Snapshot) -> String {
-        let ran = match self.ran_s {
-            Some(s @ 0..=90) => format!("about {}", duration_text(Duration::from_secs(s))),
-            Some(s) => format!("about {}", about_text(Duration::from_secs(s))),
-            None => "not known yet".into(),
+        let time = |s: u64| match s {
+            0..=90 => duration_text(Duration::from_secs(s)),
+            _ => about_text(Duration::from_secs(s)),
+        };
+        let ran = match (self.ran_s.map(time), self.usual_s.map(time)) {
+            (None, _) => "not known yet".into(),
+            (Some(most), Some(usual)) if !self.by_model && usual != most => {
+                format!("usually {usual}; 9 of 10 runs take no longer than {most}")
+            }
+            (Some(ran), _) => format!("about {ran}"),
         };
         let peak = match self.peak_mib {
             Some(m) => format!("{}, which 9 of 10 runs stay under", format_mib(Mib(m))),

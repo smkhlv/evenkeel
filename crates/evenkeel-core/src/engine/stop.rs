@@ -6,7 +6,13 @@ use crate::engine::errors::{Refusal, Verb};
 use crate::engine::report::{owner_exited, stoppable};
 use crate::memsample::{ListingFailed, Sampler};
 use crate::spec::{HoldName, Pid, ProcRoot};
+use crate::store::layout::Entry;
 use crate::store::side::hold_id;
+
+/// Why a hold is left alone.
+const NO_RECORD: &str = "its record cannot be read";
+const EXITED: &str = "its command has exited";
+const MARKED: &str = "it is marked do-not-stop; `evenkeel no-stop <id> --off` takes the mark away";
 
 /// The signal went to `pid`, the run of the hold.
 #[derive(Debug, PartialEq, Eq)]
@@ -25,12 +31,12 @@ impl Engine {
     /// descendant of the ended run still keeps the hold live. A run in another pid namespace is
     /// outside this check.
     ///
-    /// Outside the section, for the live hold with the id of `hold` (its display is not read):
-    /// refused unless its body marks it a victim (a do-not-stop hold is none) whose command has
-    /// not exited; then, on one fresh listing of `sampler`, refused unless its pid is at least 2
-    /// and is the process that started no later than the hold's start plus 1 s; then it sends
-    /// SIGTERM to that pid at once. A listing that fails refuses, and so does a signal that fails
-    /// (`ESRCH`, `EPERM`). It writes nothing.
+    /// Outside the section, for the live hold with the id of `hold` (its display is not read), whether
+    /// the watchdog may stop it or not: who names a run decides for that run. Refused when its command
+    /// has exited and when it is marked do-not-stop; then, on one fresh listing of `sampler`, refused
+    /// unless its pid is at least 2 and is the process that started no later than the hold's start plus
+    /// 1 s; then it sends SIGTERM to that pid at once. A listing that fails refuses, and so does a
+    /// signal that fails (`ESRCH`, `EPERM`). It writes nothing.
     pub fn stop(&self, hold: &HoldName, sampler: &mut Sampler) -> Result<Stopped, Refusal> {
         self.stop_listed(hold, |root| sampler.alive(root))
     }
@@ -51,8 +57,14 @@ impl Engine {
         let h = live.iter().find(|h| hold_id(&h.name) == Some(id));
         let h = h.ok_or_else(none)?;
         let name = || h.name.clone();
-        let b = h.body.as_ref().filter(|b| stoppable(b, Some(false)));
-        let b = b.ok_or_else(|| Refusal::NotStoppable(name()))?;
+        let kept = |why| Refusal::NotStoppable(name(), why);
+        let b = h.body.as_ref().ok_or_else(|| kept(NO_RECORD))?;
+        if b.child_exited {
+            return Err(kept(EXITED));
+        }
+        if self.store().marks(Entry::NoStop)?.contains(&id) {
+            return Err(kept(MARKED));
+        }
         let root = ProcRoot {
             pid: b.pid,
             start: b.start_ns,
@@ -80,7 +92,6 @@ mod tests {
     use crate::engine::ticket::tests::engine;
     use crate::engine::trim::tests::{held, with};
     use crate::spec::WallNs;
-    use crate::store::layout::Entry;
     use crate::store::policy::tests::{Scratch, ok};
     use crate::store::section::tests::{WAIT, entered};
     use crate::wire::files::Format;
@@ -125,11 +136,12 @@ mod tests {
     }
 
     /// Each refusal sends nothing, and the test's own sleep, the pid of every hold here but pid 1's,
-    /// still runs: no live hold of the id, a hold that is no victim (do-not-stop among them) or
+    /// still runs: no live hold of the id, a hold marked do-not-stop, whatever its run last wrote, or
     /// whose command has exited, a pid that started after the hold, pid 1, a listing that fails.
-    /// Then the one stoppable hold gets SIGTERM through the kernel, and the sleep is reaped as
-    /// killed by it; after that, another format refuses. Mutations: skip the start-time test, and
-    /// the reused pid's sleep is signalled; signal when the listing failed, and so is it.
+    /// Then the hold of an ordinary run, no victim, gets SIGTERM through the kernel, and the sleep is
+    /// reaped as killed by it; after that, another format refuses. Mutations: skip the start-time test,
+    /// and the reused pid's sleep is signalled; signal when the listing failed, and so is it; do not
+    /// read the marks, and the marked one's is.
     #[test]
     fn a_stop_signals_only_the_process_the_listing_confirms() {
         let s = Scratch::new();
@@ -139,12 +151,12 @@ mod tests {
         let now = evenkeel_sys::host::wall_ns();
         let run = |offset: i64, f: fn(&mut crate::wire::bodies::Hold)| {
             with(0, |b| {
-                (b.pid, b.start_ns, b.victim) = (pid, WallNs(now + offset), true);
+                (b.pid, b.start_ns, b.victim) = (pid, WallNs(now + offset), false);
                 f(b);
             })
         };
         let (ok_, _a) = held(&e, &run(0, |_| {}));
-        let (no_stop, _b) = held(&e, &run(1, |b| b.victim = false));
+        let (no_stop, _b) = held(&e, &run(1, |b| b.victim = true));
         let (exited, _c) = held(&e, &run(2, |b| b.child_exited = true));
         let (reused, _d) = held(&e, &run(-3_600_000_000_000, |_| {}));
         let (init, _f) = held(&e, &run(3, |b| b.pid = Pid::new(1).unwrap()));
@@ -162,8 +174,11 @@ mod tests {
         let (one, verb, hold) = (Pid::new(1).unwrap(), Verb::Stop, gone.clone());
         let rows = [
             (&gone, said(Refusal::NoSuchHold { verb, hold })),
-            (&no_stop, said(Refusal::NotStoppable(no_stop.clone()))),
-            (&exited, said(Refusal::NotStoppable(exited.clone()))),
+            (
+                &no_stop,
+                said(Refusal::NotStoppable(no_stop.clone(), MARKED)),
+            ),
+            (&exited, said(Refusal::NotStoppable(exited.clone(), EXITED))),
             (&reused, said(Refusal::PidReused(reused.clone(), pid))),
             (&init, said(Refusal::PidReused(init.clone(), one))),
         ];

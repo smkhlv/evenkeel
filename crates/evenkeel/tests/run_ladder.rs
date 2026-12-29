@@ -313,6 +313,46 @@ fn three_starts_in_a_row_outside_the_queue_are_told() {
     assert_eq!(named.lines().count(), 4);
 }
 
+/// While one client keeps the admission section, a run that wants to join the queue names it, and so
+/// does one that waits in it, and `doctor`, as a problem, with what lets the client go on. Mutations:
+/// leave the line out of either wait; let `doctor` say it as a fact.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_client_that_keeps_the_section_is_named() {
+    let s = Scratch::new("ladder-held");
+    let first = s.job("first", &[]);
+    s.started("first");
+    std::fs::write(s.state().join("config.toml"), "[queue]\nslots = 1\n").unwrap();
+    s.readings("LineS 1\n");
+    let waits = s.job("waits", &[]);
+    until("the wait", || waits.stderr().contains("waiting for a slot"));
+    let store = s.store();
+    let section = store.enter(support::BOUND).ok().unwrap();
+    let joins = s.job("joins", &[]);
+    let me = std::process::id();
+    let why = format!("pid {me} has kept the queue to itself for ");
+    let joining = format!("evenkeel: waiting to join the queue: {why}");
+    until("the line of a run outside the queue", || {
+        joins.stderr().contains(&joining)
+    });
+    until("the line of a run in the queue", || {
+        waits.stderr().contains(&format!("); {why}"))
+    });
+    let out = s.command().arg("doctor").output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let problem = format!("\nPROBLEM: admission section: {why}");
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains(&problem) && said.contains(&format!("`kill -CONT {me}` lets it go on\n")),
+        "{said}"
+    );
+    drop(section);
+    for (run, label) in [(first, "first"), (waits, "waits"), (joins, "joins")] {
+        s.started(label);
+        assert_eq!(run.finish(), 0, "{label}");
+    }
+}
+
 /// A client stopped inside the admission section keeps the machine waiting only so long: then the run
 /// gives the queue up, naming the client, and starts through the spare lock. Mutation: wait for the
 /// section for ever.

@@ -8,7 +8,7 @@ use std::time::Duration;
 use evenkeel_core::engine::Engine;
 use evenkeel_core::engine::errors::Refusal;
 use evenkeel_core::engine::grant::Grant;
-use evenkeel_core::engine::report::{Snapshot, WaitReason};
+use evenkeel_core::engine::report::{Snapshot, WaitReason, section_info};
 use evenkeel_core::engine::ticket::{Step, Ticket, Waiting};
 use evenkeel_core::engine::tunables::{line_s, stuck_s};
 use evenkeel_core::memsample::Sampler;
@@ -20,7 +20,7 @@ use super::line::WaitingLine;
 use super::signals;
 use crate::cli::RunOpts;
 use crate::exit::Io;
-use crate::support::RealClock;
+use crate::support::{RealClock, held_long, stuck_text};
 
 /// How long `--no-wait` tries to publish its ticket.
 const NO_WAIT_FOR: Duration = Duration::from_secs(1);
@@ -59,8 +59,9 @@ pub trait Around {
 /// `--no-wait`, and the signals `events` watches ending it; `around` is told of each step. A
 /// ticket that leaves the wait without a grant is withdrawn first. `--no-wait` makes one attempt
 /// once its ticket is published, within 1 s. In shadow it asks as any run does, tells `around` the
-/// answer and starts whatever it was, with no line. A section that stays held for as long as only a
-/// stopped client holds it (`tunables::stuck_s`) is a state error: the run gives the queue up.
+/// answer and starts whatever it was, with no line. A section that one client keeps is said, and
+/// once it stays held for as long as only a stopped client holds it (`tunables::stuck_s`) it is a state
+/// error: the run gives the queue up.
 pub fn wait<'e>(
     engine: &'e Engine,
     (req, end): (&Request, Option<MonoNs>),
@@ -78,11 +79,19 @@ pub fn wait<'e>(
         true => end.into_iter().chain([after(start, NO_WAIT_FOR)]).min(),
         false => end,
     };
+    let mut next_line = after(start, held_long());
     let mut ticket = loop {
         if let Some(sig) = signal(events, Duration::ZERO) {
             return Waited::Interrupted(sig);
         }
         let now = RealClock.now();
+        if now.mono >= next_line {
+            let section = section_info(engine.store()).unwrap_or_default();
+            if let Some(why) = stuck_text(&section, now.wall) {
+                let _ = io.err(&format!("evenkeel: waiting to join the queue: {why}"));
+            }
+            next_line = after(now.mono, Duration::from_secs(line_s()));
+        }
         if let Some(stuck) = stuck(engine, start, now.mono) {
             return Waited::Refused(stuck);
         }

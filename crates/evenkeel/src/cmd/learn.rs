@@ -123,7 +123,8 @@ impl Compared {
     }
 }
 
-fn name(kind: Kind) -> &'static str {
+/// `kind` for a person.
+pub fn name(kind: Kind) -> &'static str {
     match kind {
         Kind::Linear => "linear model",
         Kind::Trees => "boosted trees",

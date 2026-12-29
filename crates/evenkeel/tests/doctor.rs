@@ -265,6 +265,115 @@ fn each_exit_status_says_why() {
     }
 }
 
+/// What the configuration and the needs file say in vain is a problem each, so that nobody learns of
+/// a misspelt lock from two runs on one phone. Mutation: look at neither file but for its syntax.
+#[test]
+fn settings_in_vain_are_problems() {
+    let s = Scratch::new("settings");
+    ok(Store::open(&s.state()));
+    let dir = s.state().display().to_string();
+    s.write("config.toml", "[queue]\nslot = 3\n");
+    s.write(
+        "needs.toml",
+        "[needs.ios]\nlock = \"Phone\"\n[needs.web]\nlocks = \"phone\"\n",
+    );
+    let (code, out, _) = doctor(&s.state(), &[]);
+    assert_eq!(code, 1, "{out}");
+    has(
+        &out,
+        &[
+            &format!(
+                "\nPROBLEM: configuration {dir}/config.toml: [queue] slot means nothing here; "
+            ),
+            &format!(
+                "\nPROBLEM: needs file {dir}/needs.toml: [needs.\"ios\"] lock: \"Phone\": want "
+            ),
+            &format!(
+                "\nPROBLEM: needs file {dir}/needs.toml: [needs.\"web\"] locks means nothing "
+            ),
+            "\n3 problems found\n",
+        ],
+    );
+    s.write("config.toml", "[queue]\nslots = 3\n");
+    s.write("needs.toml", "[needs.ios]\nlock = \"phone\"\n");
+    let (code, out, _) = doctor(&s.state(), &[]);
+    assert_eq!(code, 0, "{out}");
+    has(
+        &out,
+        &[
+            &format!("\nneeds file: {dir}/needs.toml (present)\n"),
+            "\nnote: the needs file names ios, a label that no recorded run has\n",
+        ],
+    );
+}
+
+/// The run log and what was learned from it: a line cut short is said, a log with much of it damaged
+/// is a problem, and a model or a key that cannot be read are said, as the next runs make them anew.
+/// Mutations: count no bad line; call one of twenty a problem.
+#[test]
+fn what_was_learned_is_looked_at() {
+    let s = Scratch::new("learned");
+    let st = ok(Store::open(&s.state()));
+    let run = evenkeel_core::store::runlog::RunRecord {
+        label: Label::new(b"ios".to_vec()).unwrap(),
+        time_ns: st.now_ns(),
+        ..Default::default()
+    };
+    (0..20).for_each(|_| ok(st.append_run(&run)));
+    let log = s.state().join("log/runs.jsonl");
+    let damage = |lines: &str| {
+        let all = std::fs::read_to_string(&log).unwrap() + lines;
+        std::fs::write(&log, all).unwrap();
+    };
+    s.write("needs.toml", "[needs.ios]\nlock = \"phone\"\n");
+    for (lines, code, want) in [
+        (
+            "",
+            0,
+            "\nrun log: 20 runs\nmodel: none yet, the history alone decides; it takes 300 runs\n",
+        ),
+        (
+            "{\"label\":\"io\n",
+            0,
+            "\nrun log: 20 runs, and 1 line that cannot be read\n",
+        ),
+        ("x\ny\n", 1, "\nPROBLEM: run log: 3 lines in "),
+    ] {
+        damage(lines);
+        let (got, out, _) = doctor(&s.state(), &[]);
+        assert_eq!(got, code, "{out}");
+        has(&out, &[want]);
+        assert!(!out.contains("no recorded run has"), "{out}");
+    }
+    for name in ["model.json", "words.key"] {
+        s.write(&format!("log/{name}"), "x");
+        let said = format!("\nnote: log/{name} cannot be read; ");
+        has(&doctor(&s.state(), &[]).1, &[&said]);
+    }
+}
+
+/// A hold that a process keeps which its run left behind: `doctor` gives the command that finds that
+/// process, as the pid it has is that of the run, which is gone.
+#[test]
+fn a_hold_left_behind_is_named_with_its_file() {
+    let s = Scratch::new("left");
+    let st = ok(Store::open(&s.state()));
+    let mut gone = Command::new("true").spawn().unwrap();
+    let pid = gone.id();
+    gone.wait().unwrap();
+    let sec = st.enter(Duration::from_secs(5)).ok().unwrap();
+    let (name, _lock) = ok(sec.publish_hold(&hold_body_of(&st, pid, "daemon")));
+    drop(sec);
+    let (code, out, _) = doctor(&s.state(), &[]);
+    assert_eq!(code, 0, "{out}");
+    let file = s.state().join("holds").join(name.format().unwrap());
+    let said = format!("\nnote: daemon: its evenkeel, pid {pid}, has exited, and a process that ");
+    has(
+        &out,
+        &[&said, &format!("`lsof '{}'` names it\n", file.display())],
+    );
+}
+
 /// An entry that cannot be read: `doctor --reset` and `--clear` exit 1 with the I/O error's own
 /// text.
 #[test]
@@ -298,12 +407,17 @@ fn an_unreadable_entry_is_a_problem() {
 
 /// A hold of this process started now, labelled `label`.
 fn hold_body(st: &Store, label: &str) -> Hold {
-    let (start, me) = (st.now_ns().0, std::process::id());
+    hold_body_of(st, std::process::id(), label)
+}
+
+/// [`hold_body`] of the process `pid`.
+fn hold_body_of(st: &Store, pid: u32, label: &str) -> Hold {
+    let start = st.now_ns().0;
     let l = Label::new(label.as_bytes().to_vec()).unwrap();
-    let name = HoldName::new(WallNs(start), Pid::new(me.into()).unwrap(), 0, &l).unwrap();
+    let name = HoldName::new(WallNs(start), Pid::new(pid.into()).unwrap(), 0, &l).unwrap();
     let label = serde_json::to_string(label).unwrap();
     let body = format!(
-        r#"{{"label":{label},"pid":{me},"start_ns":{start},"arrival_ns":{start},"d_user_ns":0,
+        r#"{{"label":{label},"pid":{pid},"start_ns":{start},"arrival_ns":{start},"d_user_ns":0,
         "d_sys_ns":0,"d_page_wait_ns":0,"normal_share":0,"learned":false,"child_exited":false,
         "sampled_ns":{start},"need_mib":256,"footprint_mib":0,"stops":0,"victim":false}}"#
     );

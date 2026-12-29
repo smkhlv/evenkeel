@@ -38,14 +38,15 @@ pub enum NeedSource {
 /// A run's request, where its need came from, whether a stop round must never stop it (its
 /// label is `no_restart` in the needs file, or its command is a container client, which a stop
 /// would kill while its container goes on), whether one may (`--restart=yes`, or the label's
-/// `restart` in the needs file and no `--restart=no`), and its label's counted runs, from the run's
-/// one read.
+/// `restart` in the needs file and no `--restart=no`), its label's counted runs, from the run's one
+/// read, and whether the model told its run time, not those runs.
 pub struct Asked {
     pub request: Request,
     pub source: NeedSource,
     pub no_restart: bool,
     pub stoppable: bool,
     pub stats: LabelStats,
+    pub by_model: bool,
 }
 
 /// The request of the run `opts`: its label (`--label`, else the automatic one), its need
@@ -71,6 +72,7 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
     let stats = runstats::of(&label, &runs);
     let learned = runstats::need_of(&stats);
     let mut typical_s = runstats::typical_s(&stats).unwrap_or(0);
+    let mut by_model = false;
     let container = opts
         .argv
         .first()
@@ -90,6 +92,7 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
             // Of a label with no run behind it a model tells the time of others.
             let store = store.filter(|_| labelled && stats.runs > 0 && !words.is_empty());
             let told = store.and_then(|s| foretold(s, &label, (&words, tree), &runs));
+            by_model = told.is_some();
             typical_s = told.map_or(typical_s, |t| t.ran_s.ceil() as u64);
             let same = runstats::of_command(&label, &words, &runs);
             runstats::light(&stats, &same, told.and_then(|t| t.light), s.small)
@@ -113,6 +116,7 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
         no_restart,
         stoppable: !no_restart && opts.restart.unwrap_or(entry.restart),
         stats,
+        by_model,
     }
 }
 

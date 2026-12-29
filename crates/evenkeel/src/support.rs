@@ -13,6 +13,7 @@ use evenkeel_core::engine::Engine;
 use evenkeel_core::engine::decide::Clock;
 use evenkeel_core::engine::errors::{ExitClass, Misuse, Refusal, Verb};
 use evenkeel_core::engine::report::{HoldView, SectionInfo, Snapshot, WaitReason};
+use evenkeel_core::engine::tunables::line_s;
 use evenkeel_core::errors::StateError;
 use evenkeel_core::hooks::realtime_offset_ns;
 use evenkeel_core::memsample::Sampler;
@@ -81,12 +82,16 @@ pub fn problem(io: &mut Io, cmd: &str, text: &str) -> ExitStatus {
     said.map_or_else(|s| s, |()| ExitStatus::Problem)
 }
 
-/// Why a waiter asking `req` waits, for a person, from `snap`, in this order: the room it lacks
-/// while a hold is live, then the memory level that holds admissions, then a restart's wait for
-/// calm; empty when none applies. A quiet window (`r`) says until whose end instead, and a held
-/// lock by whom. Under the slots rule only a run kept for its memory gives the figures: one that
-/// has others ahead of it says nothing beside its position.
+/// Why a waiter asking `req` waits, for a person, from `snap`, in this order: who keeps the queue to
+/// itself, then the room it lacks while a hold is live, then the memory level that holds admissions,
+/// then a restart's wait for calm; empty when none applies. A quiet window (`r`) says until whose end
+/// instead, and a held lock by whom. Under the slots rule only a run kept for its memory gives the
+/// figures: one that has others ahead of it says nothing beside its position.
 pub fn reason_text(r: &WaitReason, snap: &Snapshot, req: &Request) -> String {
+    let stuck = stuck_text(&snap.section, snap.now.wall);
+    if let (WaitReason::SectionBusy, Some(why)) = (r, stuck) {
+        return why;
+    }
     match r {
         WaitReason::MemoryRefresh => return "waiting for a fresh memory reading".into(),
         WaitReason::Quiet => {
@@ -171,6 +176,27 @@ pub fn section_holder_text(s: &SectionInfo, now: WallNs) -> String {
         }
         None => "held (the holder is not recorded)".into(),
     }
+}
+
+/// How long a client is in the admission section before that is said: one that works is out again in
+/// milliseconds, and one that is stopped there keeps everybody waiting.
+pub fn held_long() -> Duration {
+    Duration::from_secs(line_s().min(10))
+}
+
+/// That the process which `admit.lock` names has been in the section for [`held_long`] at `now`, and
+/// what to do about it.
+pub fn stuck_text(s: &SectionInfo, now: WallNs) -> Option<String> {
+    let there = |a: &&AdmitLock| s.held && a.pid != 0 && a.entered_ns.0 != 0 && alive(a.pid);
+    let &AdmitLock { pid, entered_ns } = s.recorded.as_ref().filter(there)?;
+    let held = since(now, entered_ns);
+    (held >= held_long()).then(|| {
+        let held = duration_text(held);
+        format!(
+            "pid {pid} has kept the queue to itself for {held}; if it was stopped, `kill -CONT \
+             {pid}` lets it go on"
+        )
+    })
 }
 
 /// Whether the process `pid` exists: it can be read, or it is another user's.
@@ -293,7 +319,7 @@ pub fn refusal(io: &mut Io, command: &str, r: &Refusal, engine: Option<&Engine>)
         NoSuchHold {
             verb: Verb::Stop, ..
         }
-        | NotStoppable(_)
+        | NotStoppable(..)
         | ListingFailed(_)
         | PidReused(..)
         | SignalFailed(..) => refused(&format!("{text}; nothing was sent")),
@@ -719,7 +745,7 @@ observe mode switched by hand until switched back, the configuration says enforc
 75 trim: evenkeel: trim: the command of exited has exited; its run is releasing the hold
 75 trim: evenkeel: trim: the command of (no label) has exited; its run is releasing the hold
 75 stop: evenkeel: stop refused: hold HOLD: no such live hold; nothing was sent
-75 stop: evenkeel: stop refused: hold HOLD: not stoppable (no victim, or its command has exited); nothing was sent
+75 stop: evenkeel: stop refused: hold HOLD: its command has exited; nothing was sent
 75 stop: evenkeel: stop refused: hold HOLD: not known to be the run's process: the process table cannot be read; nothing was sent
 75 stop: evenkeel: stop refused: hold HOLD: not known to be the run's process: pid 4711 is gone or started after the hold; nothing was sent
 75 stop: evenkeel: stop refused: hold HOLD: no such process; nothing was sent
@@ -843,7 +869,7 @@ MOVE_USAGE
             ("trim", CommandExited(label(b"exited"))),
             ("trim", CommandExited(label(b""))),
             ("stop", no_hold(Verb::Stop)),
-            ("stop", NotStoppable(h())),
+            ("stop", NotStoppable(h(), "its command has exited")),
             ("stop", ListingFailed(h())),
             ("stop", PidReused(h(), pid)),
             ("stop", SignalFailed(h(), 3)),

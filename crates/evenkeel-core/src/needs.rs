@@ -11,7 +11,7 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::config::file::read_followed;
+use crate::config::file::{read_followed, unknown};
 use crate::spec::{Label, Locks, Mib};
 
 /// A loaded needs file. An entry is read only when its label is looked up, so a bad entry fails
@@ -50,13 +50,54 @@ impl std::error::Error for NeedsError {}
 /// Reads the needs file at `path` as the real configuration is read, through symbolic links and
 /// without waiting on a file that is not regular. A missing file is an empty `Needs`.
 pub fn load(path: &Path) -> Result<Needs, NeedsError> {
-    let Some(data) = read_followed(path).map_err(NeedsError)? else {
-        return Ok(Needs::default());
-    };
-    let text = String::from_utf8(data)
-        .map_err(|_| NeedsError("the needs file is not valid UTF-8".into()))?;
-    parse(&text)
+    text(path).and_then(|t| parse(&t))
 }
+
+/// The text of the file at `path`, empty when nothing is there.
+fn text(path: &Path) -> Result<String, NeedsError> {
+    let data = read_followed(path).map_err(NeedsError)?.unwrap_or_default();
+    String::from_utf8(data).map_err(|_| NeedsError("the needs file is not valid UTF-8".into()))
+}
+
+/// What the needs file at `path` says without any effect, one line each, for `doctor`: all of it when
+/// it cannot be read, an entry that the runs of its label would pass over, and a table or a key that
+/// means nothing here, such as a misspelt one.
+pub fn passed_over(path: &Path) -> Vec<String> {
+    let read = text(path).and_then(|t| parse(&t).map(|needs| (t, needs)));
+    let (text, needs) = match read {
+        Ok(read) => read,
+        Err(e) => return vec![e.0],
+    };
+    let raw: toml::Table = text.parse().unwrap_or_default();
+    let others = raw.iter().filter(|(name, _)| *name != "needs");
+    let mut all: Vec<String> = others
+        .map(|(name, v)| unknown(name, v, "[needs.\"LABEL\"]"))
+        .collect();
+    for (name, entry) in &needs.entries {
+        let label = Label::new(name.clone().into_bytes());
+        match label.map(|l| needs.lookup(&l)) {
+            Ok(Err(e)) => all.push(e.0),
+            Ok(Ok(Some(_))) => {}
+            _ => all.push(format!("[needs.\"{name}\"] names no run: that is no label")),
+        }
+        let keys = entry.as_table().into_iter().flatten().map(|(key, _)| key);
+        let known = |key: &&String| KEYS.contains(&key.as_str());
+        all.extend(keys.filter(|k| !known(k)).map(|key| {
+            let known = KEYS.join(", ");
+            format!("[needs.\"{name}\"] {key} means nothing here; what does: {known}")
+        }));
+    }
+    all
+}
+
+/// The labels that the needs file at `path` names.
+pub fn labels(path: &Path) -> Vec<String> {
+    let needs = load(path).unwrap_or_default();
+    needs.entries.into_iter().map(|(name, _)| name).collect()
+}
+
+/// The keys of an entry.
+const KEYS: [&str; 4] = ["mem", "lock", "restart", "no_restart"];
 
 /// Reads the text of a needs file. Only the TOML syntax and the shape of `[needs]` are checked
 /// here; an entry is checked when it is looked up.
@@ -244,6 +285,42 @@ mem = 1
             needs.lookup(&label("a")),
             Err(NeedsError("[needs.\"a\"] is not a table".into()))
         );
+    }
+
+    /// What `doctor` says of a file: each entry that its runs would pass over, with a run's own words,
+    /// and what means nothing here. Mutations: check the keys alone; check the first entry alone.
+    #[test]
+    fn what_the_file_says_in_vain() {
+        let dir = TempDir::new("vain");
+        let file = dir.0.join("needs.toml");
+        let over = |body: &str| {
+            std::fs::write(&file, body).unwrap();
+            passed_over(&file).join(" | ")
+        };
+        let all =
+            "[needs.\"a\"]\nmem = \"2G\"\nlock = \"phone\"\nrestart = true\nno_restart = false\n";
+        assert_eq!(over(all), "");
+        assert_eq!(over(""), "");
+        assert_eq!(
+            over(
+                "[need.x]\nmem = 1\n[needs.a]\nmem = 1\n[needs.b]\nlock = \"Phone\"\n\
+                 [needs.c]\nlocks = \"phone\"\n[needs.\"\"]\nmem = 1\n"
+            ),
+            format!(
+                "[need] means nothing here; what does: [needs.\"LABEL\"] | \
+                 [needs.\"\"] names no run: that is no label | \
+                 [needs.\"b\"] lock: \"Phone\": want {LOCK_WANT} | \
+                 [needs.\"c\"] locks means nothing here; what does: mem, lock, restart, no_restart"
+            )
+        );
+        assert!(
+            over("[needs").contains("TOML parse error"),
+            "{}",
+            over("[needs")
+        );
+        assert_eq!(over("needs = 1"), "[needs] is not a table");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(passed_over(&file), [] as [String; 0]);
     }
 
     // The label is in the message as it is, for the printer to escape once. Mutation: quote it with

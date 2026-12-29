@@ -2476,11 +2476,12 @@ process group only: a descendant that left it (`setsid`, a daemon) survives the 
 hold memory, ports or files when the command comes back, although its footprint counted as freed.
 
 > **Implementation note.** The CLI's `evenkeel stop <hold-id>` stops a run by hand. On the host
-> that runs the hold it reads the hold as `status` does, needs it live, with `victim` true and no
-> `child_exited`, and reads the process table just before the signal: the process at the hold's
+> that runs the hold it reads the hold as `status` does and needs it live, without `child_exited` and
+> without a do-not-stop mark. `victim` does not matter: it says what a round may stop unasked, and
+> here somebody names the run. It reads the process table just before the signal: the process at the hold's
 > `pid` (2 or above) must have started no later than its `start_ns` plus 1 s. It then sends `SIGTERM`
-> to that `pid`, which the run relays to its command's process group; it refuses when the table
-> cannot be read. Such a stop is no round: the command is ended by `SIGTERM`, not by the run's own
+> to that `pid`, which the run relays to its command, or to the command's process group when it has
+> one of its own; it refuses when the table cannot be read. Such a stop is no round: the command is ended by `SIGTERM`, not by the run's own
 > `SIGKILL`, and is not restarted.
 
 **Container work** is a run whose command is a container command (section 5.4) or whose process

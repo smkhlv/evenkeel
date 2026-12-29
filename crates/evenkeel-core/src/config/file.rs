@@ -103,20 +103,88 @@ pub struct Machine {
 /// Every table and key but those of `Config` is ignored; `[queue]` and `[watch]`, when present,
 /// must be tables, as must `[memory]` in a test build. The bytes this thread parsed last are not parsed again.
 pub fn read(paths: &Paths) -> Result<Config, StateError> {
-    let path = &paths.config_file;
-    let invalid = |detail| StateError::Config {
-        path: path.as_os_str().as_bytes().to_vec(),
-        detail,
-    };
-    let data = if paths.config_in_state_dir() {
-        read_entry(&paths.state_dir, path)?
-    } else {
-        read_followed(path).map_err(invalid)?
-    };
-    match data {
+    match bytes(paths)? {
         None => Ok(Config::default()),
-        Some(data) => parsed(data).map_err(invalid),
+        Some(data) => parsed(data).map_err(|detail| invalid(paths, detail)),
     }
+}
+
+/// The bytes of the configuration; `None` when there is none.
+fn bytes(paths: &Paths) -> Result<Option<Vec<u8>>, StateError> {
+    let path = &paths.config_file;
+    match paths.config_in_state_dir() {
+        true => read_entry(&paths.state_dir, path),
+        false => read_followed(path).map_err(|detail| invalid(paths, detail)),
+    }
+}
+
+fn invalid(paths: &Paths, detail: String) -> StateError {
+    StateError::Config {
+        path: paths.config_file.as_os_str().as_bytes().to_vec(),
+        detail,
+    }
+}
+
+/// The tables that mean something, and the keys of each.
+const KEYS: &[(&str, &[&str])] = &[
+    ("queue", &["rule", "slots", "guard", "small"]),
+    ("watch", &["mode"]),
+    ("telemetry", &["enabled"]),
+    ("hook", &["heavy", "light"]),
+    #[cfg(feature = "testhooks")]
+    ("memory", &["reserve"]),
+];
+
+/// What the configuration says without any effect, one line each, for `doctor`: a table or a key
+/// that means nothing here, such as a misspelt one, and a value that a run passes over. Nothing for a
+/// file that [`read`] refuses.
+pub fn passed_over(paths: &Paths) -> Vec<String> {
+    let text = bytes(paths).ok().flatten().map(String::from_utf8);
+    let raw = text.and_then(|t| t.ok()?.parse::<toml::Table>().ok());
+    let mut all = Vec::new();
+    for (name, table) in raw.unwrap_or_default() {
+        let Some((_, keys)) = KEYS.iter().find(|(known, _)| *known == name) else {
+            all.push(unknown(
+                &name,
+                &table,
+                "[queue], [watch], [telemetry] and [hook]",
+            ));
+            continue;
+        };
+        let Some(table) = table.as_table() else {
+            all.push(format!("[{name}] is not a table"));
+            continue;
+        };
+        for (key, v) in table {
+            let texts =
+                |v: &toml::Value| v.as_array().is_some_and(|a| a.iter().all(|t| t.is_str()));
+            let want = match name.as_str() {
+                _ if !keys.contains(&key.as_str()) => {
+                    let keys = keys.join(", ");
+                    all.push(format!(
+                        "[{name}] {key} means nothing here; what does: {keys}"
+                    ));
+                    continue;
+                }
+                "telemetry" if !v.is_bool() => "true or false",
+                "hook" if !texts(v) => "a list of texts, such as [\"just ci\"]",
+                _ => continue,
+            };
+            all.push(format!(
+                "[{name}] {key} {v}: want {want}; it is passed over"
+            ));
+        }
+    }
+    all
+}
+
+/// That `name`, with the value `v` at the top of a file, is none of the `known` tables.
+pub(crate) fn unknown(name: &str, v: &toml::Value, known: &str) -> String {
+    let name = match v {
+        toml::Value::Table(_) => format!("[{name}]"),
+        _ => format!("{name}, in no table,"),
+    };
+    format!("{name} means nothing here; what does: {known}")
 }
 
 thread_local! {
@@ -378,6 +446,47 @@ mod tests {
                 "{body:?}"
             );
         }
+    }
+
+    /// What has no effect is named, and what has one is not: every known key is, given a value of a
+    /// type it does not take, refused by `read` or named here, so a key that the parser learns has to
+    /// be in `KEYS`. Mutations: leave a key out of `KEYS`; pass over the types.
+    #[test]
+    fn what_a_configuration_says_in_vain() {
+        let over = |body: &str| {
+            let (_, dir) = write_config(body.as_bytes());
+            passed_over(&at(&dir, false)).join(" | ")
+        };
+        let all = "[queue]\nrule = \"slots\"\nslots = 3\nguard = true\nsmall = false\n\
+                   [watch]\nmode = \"observe\"\n[telemetry]\nenabled = true\n\
+                   [hook]\nheavy = [\"just ci\"]\nlight = []\n";
+        assert_eq!((load(all).is_ok(), over(all).as_str()), (true, ""));
+        for (body, want) in [
+            (
+                "[queue]\nslot = 3\n",
+                "[queue] slot means nothing here; what does: rule, slots, guard, small",
+            ),
+            (
+                "[hook]\nheavy = \"just ci\"\n",
+                "[hook] heavy \"just ci\": want a list of texts, such as [\"just ci\"]; it is \
+                 passed over",
+            ),
+            (
+                "[hooks]\nheavy = []\n",
+                "[hooks] means nothing here; what does: ",
+            ),
+            ("slots = 3\n", "slots, in no table, means nothing here; "),
+            ("hook = 1\n", "[hook] is not a table"),
+        ] {
+            assert!(over(body).starts_with(want), "{body}: {}", over(body));
+        }
+        for (table, keys) in KEYS {
+            for key in *keys {
+                let body = format!("[{table}]\n{key} = 1979-05-27\n");
+                assert!(load(&body).is_err() || !over(&body).is_empty(), "{body}");
+            }
+        }
+        assert_eq!(over("[queue\n"), "");
     }
 
     #[test]

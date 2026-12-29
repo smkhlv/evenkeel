@@ -573,15 +573,15 @@ fn hold_body(pid: u32, start_ns: i64, victim: bool, exited: bool) -> Hold {
     Hold::decode(body.as_bytes(), &name.unwrap()).unwrap()
 }
 
-/// A live hold labelled `job` of `pid` started at `start_ns`, a victim or not (then marked
-/// do-not-stop), its command exited or not, published in `holds/` and live while its lock is
+/// A live hold labelled `job` of `pid` started at `start_ns`, which the watchdog may not stop, marked
+/// do-not-stop or not, its command exited or not, published in `holds/` and live while its lock is
 /// kept; its id as `status` shows it.
-fn hold(store: &Store, pid: u32, start_ns: i64, victim: bool, exited: bool) -> (String, HoldLock) {
-    let body = hold_body(pid, start_ns, victim, exited);
+fn hold(store: &Store, pid: u32, start_ns: i64, marked: bool, exited: bool) -> (String, HoldLock) {
+    let body = hold_body(pid, start_ns, false, exited);
     let sec = store.enter(SECOND).ok().unwrap();
     let (name, lock) = sec.publish_hold(&body).ok().unwrap();
     let id = hold_id(&name).unwrap();
-    if !victim {
+    if marked {
         sec.mark(Entry::NoStop, &id).ok().unwrap();
     }
     (id.format(), lock)
@@ -589,9 +589,8 @@ fn hold(store: &Store, pid: u32, start_ns: i64, victim: bool, exited: bool) -> (
 
 /// `stop` signals the run of a live hold, the test's own sleep, which ends by SIGTERM; it refuses
 /// with 75 and signals nothing a hold whose pid started after the hold (a reused pid), a hold
-/// marked do-not-stop (its run writes no victim while the mark is set), a hold whose command
-/// exited, no live hold of the id, and, in a test build, a process table that cannot be read;
-/// anything but one hold id is a usage error.
+/// marked do-not-stop, a hold whose command exited, no live hold of the id, and, in a test build, a
+/// process table that cannot be read; anything but one hold id is a usage error.
 /// Mutation: exit 0 when the listing failed, and its row reads 0.
 #[test]
 fn a_stop_signals_only_the_run_of_a_live_hold() {
@@ -601,10 +600,10 @@ fn a_stop_signals_only_the_run_of_a_live_hold() {
     let mut sleep = Reaped(sleep);
     let pid = sleep.0.id();
     let now = host::wall_ns();
-    let (ok, _l) = hold(&store, pid, now, true, false);
-    let (reused, _r) = hold(&store, pid, now - 3_600_000_000_000, true, false);
-    let (no_stop, _n) = hold(&store, pid, now + 1, false, false);
-    let (exited, _x) = hold(&store, pid, now + 2, true, true);
+    let (ok, _l) = hold(&store, pid, now, false, false);
+    let (reused, _r) = hold(&store, pid, now - 3_600_000_000_000, false, false);
+    let (no_stop, _n) = hold(&store, pid, now + 1, true, false);
+    let (exited, _x) = hold(&store, pid, now + 2, false, true);
     let gone = other_seq(TicketId::parse(ok.as_bytes()).unwrap()).format();
     let refused = |id: &str, why: &str| {
         format!("75 |  | evenkeel: stop refused: hold {id}: {why}; nothing was sent")
@@ -624,16 +623,13 @@ fn a_stop_signals_only_the_run_of_a_live_hold() {
             no_stop.clone(),
             refused(
                 &no_stop,
-                "not stoppable (no victim, or its command has exited)",
+                "it is marked do-not-stop; `evenkeel no-stop <id> --off` takes the mark away",
             ),
             vec![],
         ),
         (
             exited.clone(),
-            refused(
-                &exited,
-                "not stoppable (no victim, or its command has exited)",
-            ),
+            refused(&exited, "its command has exited"),
             vec![],
         ),
         (gone.clone(), refused(&gone, "no such live hold"), vec![]),

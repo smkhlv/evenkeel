@@ -344,11 +344,12 @@ pub fn owner_exited(pid: Pid, alive: Option<bool>) -> Option<bool> {
     alive.map(|alive| pid.get() < 2 || !alive)
 }
 
-/// Whether a reader may offer to stop the run of `b`: its body marks it a victim, its command has
-/// not exited, and the process table showed its owner alive at a pid of at least 2. A convenience
-/// that stops no one: `stop` checks the process table again just before it signals.
+/// Whether a reader may offer to stop the run of `b`: its command has not exited, and the process
+/// table showed its owner alive at a pid of at least 2. That is for whoever names the run, so it asks
+/// nothing of `victim`, which says what the watchdog may stop unasked. A convenience that stops no
+/// one: `stop` checks the process table again just before it signals.
 pub fn stoppable(b: &Hold, owner_exited: Option<bool>) -> bool {
-    b.victim && !b.child_exited && owner_exited == Some(false)
+    !b.child_exited && owner_exited == Some(false)
 }
 
 /// The hold `h` as shown at `now` on a machine of `total`, with its owner's state and its marks
@@ -382,7 +383,7 @@ pub(crate) fn hold_view(
         follows: is(follows),
         trimmed: is(|b| b.trimmed),
         forced: is(|b| b.forced),
-        stoppable: b.is_some_and(|b| stoppable(b, owner_exited)),
+        stoppable: !marks.1 && b.is_some_and(|b| stoppable(b, owner_exited)),
         container: is(|b| b.container),
         quiet: marks.0,
         no_stop: marks.1,
@@ -686,7 +687,7 @@ fn starts(st: &Store) -> Result<Vec<StartRequest>, StateError> {
 
 /// Whether a client is inside the section now, by one probe of `admit.lock` that never creates
 /// it, and what its body records, tolerating one that is missing or malformed.
-pub(crate) fn section_info(st: &Store) -> Result<SectionInfo, StateError> {
+pub fn section_info(st: &Store) -> Result<SectionInfo, StateError> {
     let path = st.path().join(Entry::AdmitLock.row().name);
     let held = match st.open_entry(Entry::AdmitLock, OsStr::new(""), OpenHow::READ) {
         Ok(o) => !try_lock(o.file.as_fd()).map_err(|e| Op::Flock.at(&path, e))?,
@@ -750,9 +751,9 @@ mod tests {
         }
     }
 
-    // Stoppable: a victim whose command lives and whose owner the process table showed alive at a
-    // pid of at least 2; unknown is not alive, and never pid 1. Mutation: let pid 1's owner be alive,
-    // and the pid 1 row turns red.
+    // Stoppable: a run whose command lives and whose owner the process table showed alive at a pid of
+    // at least 2; unknown is not alive, and never pid 1. Mutations: let pid 1's owner be alive, and
+    // the pid 1 row turns red; ask for a victim, and nobody could end an ordinary run.
     #[test]
     fn stoppable_table() {
         let pid = |n| Pid::new(n).unwrap();
@@ -767,7 +768,7 @@ mod tests {
                 Some(true),
                 true,
             ),
-            ("no victim", 4000, false, false, Some(true), false),
+            ("no victim", 4000, false, false, Some(true), true),
             ("command exited", 4000, true, true, Some(true), false),
             ("owner gone", 4000, true, false, Some(false), false),
             ("table unread", 4000, true, false, None, false),
@@ -889,7 +890,7 @@ mod tests {
         let starts: Vec<i64> = snap.holds.iter().map(|h| h.start_ns.0 - now.0).collect();
         assert_eq!(starts, [0, 1, 2]);
         let stoppable: Vec<bool> = snap.holds.iter().map(|h| h.stoppable).collect();
-        assert_eq!(stoppable, [true, false, false]);
+        assert_eq!(stoppable, [true, false, true]);
         let queue: Vec<(u64, u32)> = snap
             .tickets
             .iter()

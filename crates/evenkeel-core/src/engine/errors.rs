@@ -57,8 +57,8 @@ pub enum Refusal {
     NoSuchHold { verb: Verb, hold: HoldName },
     /// A trim of a hold whose command has exited: the hold's label.
     CommandExited(Label),
-    /// A stop of a hold that is no victim (do-not-stop included) or whose command has exited.
-    NotStoppable(HoldName),
+    /// A stop of a hold that there is this reason to leave alone.
+    NotStoppable(HoldName, &'static str),
     /// A stop whose process listing failed.
     ListingFailed(HoldName),
     /// A stop of a hold whose pid is below 2, gone, or a process that started after the hold.
@@ -233,10 +233,7 @@ impl Refusal {
                 };
                 format!("the command of {name} has exited; its run is releasing the hold")
             }
-            NotStoppable(h) => format!(
-                "hold {}: not stoppable (no victim, or its command has exited)",
-                hold(h)
-            ),
+            NotStoppable(h, why) => format!("hold {}: {why}", hold(h)),
             ListingFailed(h) => format!(
                 "hold {}: {owner}: the process table cannot be read",
                 hold(h)
