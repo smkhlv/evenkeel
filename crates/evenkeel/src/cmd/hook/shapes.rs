@@ -56,7 +56,7 @@ const LIGHT_XCODE: &str = "-list|-version|-usage|-help|-showsdks|-showdestinatio
     -showBuildSettings|-exportArchive|-exportLocalizations|-importLocalizations|-downloadPlatform|\
     -runFirstLaunch|-checkFirstLaunchStatus";
 /// A package's script by its name, and its options: npm's own `-w` names a workspace.
-const SCRIPT: &str = "watch|dev|ui|--watch|--watchAll|--ui";
+const SCRIPT: &str = "watch|dev|ui|serve|start|preview|open|debug|--watch|--watchAll|--ui";
 /// No command with one of these is heavy: it only says something.
 const NEVER: &str = "--help|-h|--version|-V";
 /// Programs that run the tool named after them: `npx jest` is as heavy as `jest`.
@@ -242,6 +242,8 @@ mod tests {
             "npx turbo run build dev",
             "npm run test:watch",
             "pnpm run test:ui",
+            "npm run test:serve",
+            "yarn build:start",
             "yarn test --watch",
             "webpack watch",
             "npx webpack serve",

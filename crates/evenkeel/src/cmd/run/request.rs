@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use evenkeel_core::config::{self, Paths, Rule};
+use evenkeel_core::context::Context;
 use evenkeel_core::engine::Engine;
 use evenkeel_core::learn::{Ask, Forecast};
 use evenkeel_core::memsample;
@@ -85,16 +86,16 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
         Rule::Slots(s) => {
             let key = store.and_then(Store::known_words_key);
             let dir = std::env::current_dir().ok();
-            let words = key
+            let command = key
                 .zip(dir)
-                .map(|(k, d)| context::words(&k, &d, &opts.argv));
-            let (words, tree) = words.unwrap_or_default();
+                .map(|(k, d)| context::command(&k, &d, &opts.argv));
+            let command = command.unwrap_or_default();
             // Of a label with no run behind it a model tells the time of others.
-            let store = store.filter(|_| labelled && stats.runs > 0 && !words.is_empty());
-            let told = store.and_then(|s| foretold(s, &label, (&words, tree), &runs));
+            let store = store.filter(|_| labelled && stats.runs > 0 && !command.words.is_empty());
+            let told = store.and_then(|s| foretold(s, &label, &command, &runs));
             by_model = told.is_some();
             typical_s = told.map_or(typical_s, |t| t.ran_s.ceil() as u64);
-            let same = runstats::of_command(&label, &words, &runs);
+            let same = runstats::of_command(&label, &command.words, &runs);
             runstats::light(&stats, &same, told.and_then(|t| t.light), s.small)
         }
         Rule::Memory => false,
@@ -120,19 +121,20 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
     }
 }
 
-/// What the model says of the command of the hashed `words`, in the worktree `tree`, of `label`, whose
-/// past `runs` are: nothing before there is a model.
+/// What the model says of a run of `label`, whose past `runs` are, that `command` tells from others:
+/// nothing before there is a model.
 fn foretold(
     store: &Store,
     label: &Label,
-    (words, tree): (&[u32], Option<u32>),
+    command: &Context,
     runs: &[RunRecord],
 ) -> Option<Forecast> {
     let model = store.read_model()?;
     let ask = Ask {
         label,
-        words,
-        tree,
+        words: &command.words,
+        form: command.form,
+        tree: command.tree,
         now: RealClock.now().wall,
         live: store.names(layout::Entry::Holds).map_or(0, |n| n.len()),
     };

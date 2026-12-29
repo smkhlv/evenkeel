@@ -192,12 +192,13 @@ fn a_command_is_found_and_run_as_a_shell_would() {
     }
 }
 
-/// A command not found is 127 and one not executable 126. Each says why, and the grant is
-/// released. Mutation: give both the status of any other failure, 70.
+/// A command not found is 127, a script whose interpreter is not found too, and one not executable
+/// 126. Each says why, and the grant is released. Mutations: give each the status of any other
+/// failure, 70; say of the script that it is missing.
 #[test]
 fn a_command_that_cannot_start_says_why() {
     let s = Scratch::new("missing");
-    let make = "printf '' > plain &&";
+    let make = "printf '' > plain && printf '#!/no/such/sh\\n' > script && chmod +x script &&";
     let missing = "evenkeel-no-such-command";
     let plain = s.0.join("plain");
     let plain = plain.to_str().unwrap();
@@ -208,6 +209,11 @@ fn a_command_that_cannot_start_says_why() {
             format!("exec: \"{missing}\": executable file not found in $PATH"),
         ),
         (plain, 126, format!("fork/exec {plain}: permission denied")),
+        (
+            "./script",
+            127,
+            "fork/exec ./script: the interpreter that its first line names does not exist".into(),
+        ),
     ];
     for (cmd, status, why) in cases {
         let (code, out, err) = s.run(make, YES, &words(&[cmd]), &[]);

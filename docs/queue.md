@@ -81,10 +81,17 @@ does not decide who goes first among heavy commands. Replayed on one Mac's histo
 bring their results 19 to 38 % sooner, but an order by the model's forecasts brought them between 1 % sooner and 5 %
 later. The model tells short from long well, and long from longer badly.
 
-**Calling a long command light is the costly mistake**, so "light" has two bounds. A command must be expected to
-take under 30 seconds. And the model is tried on runs it had not seen: if more than 2 % of those that took two
-minutes or more would have got past, the bound goes down until they would not. Now and then one still does, and
-runs beside the two.
+**Calling a long command light is the costly mistake**, so a light command has to pass three tests:
+
+- It is expected to take under 30 seconds.
+- The model is tried on runs it had not seen. If more than 2 % of those that took two minutes or more would have
+  got past, the bound goes down until they would not.
+- A command of the same form has worked at least 3 times, and most of the last ten were short. The form is the
+  command without its values: `cargo test -p one` and `cargo test -p two` share one, `cargo test --workspace` has
+  another. So a hundred quick tests of one crate say nothing of the whole suite.
+
+Now and then a long one still gets past, and runs beside the two. It has the form of quick ones, such as the tests of
+one crate that take ten times as long as those of the others.
 
 Until there are 300 runs, 50 of them that long, history decides alone, and more strictly. A command is light when
 it has worked at least 5 times with the very same words, and nine of ten of those runs took under 30 seconds and
@@ -93,14 +100,14 @@ at all.
 
 Once a week boosted trees and a small neural network are tried beside the linear model on the same runs. One that
 is better three times in a row takes over. `evenkeel learn --compare` shows where they stand. On one Mac's history
-of 15,051 builds and test runs, 2,000 of them foretold from the 5,000 before:
+of 15,006 builds and test runs, 2,000 of them foretold from the 5,000 before:
 
 | | Half of the forecasts are within | Runs under 30 s let past | Runs of 2 min and more let past |
 |---|---|---|---|
-| History alone | 2.3 times | 0 % | 0 % |
-| Linear model | 2.1 times | 31 % | 1 % |
-| Boosted trees | 2.0 times | 39 % | 2 % |
-| Neural network | 2.0 times | 36 % | 1 % |
+| History alone | 2.3 times | 5 % | 0 % |
+| Linear model | 2.0 times | 30 % | 2 % |
+| Boosted trees | 2.0 times | 33 % | 2 % |
+| Neural network | 1.9 times | 32 % | 1 % |
 
 ## Is another rule better?
 
@@ -128,7 +135,7 @@ These are for people. An agent should ask first: the queue belongs to everybody.
 | `evenkeel start <id>` | Starts a waiting command now, whatever runs |
 | `evenkeel cancel <id>` | Takes a waiting command out; it exits with 75 |
 | `evenkeel quiet <id>` | While this command runs, no other starts: for a measurement |
-| `evenkeel stop <id>` | Ends a running command: it gets a SIGTERM, as from `kill` |
+| `evenkeel stop <id>` | Ends a running command: it gets a SIGTERM, as from `kill`, and so does what it leaves behind when it ends |
 
 `evenkeel status` shows the ids.
 

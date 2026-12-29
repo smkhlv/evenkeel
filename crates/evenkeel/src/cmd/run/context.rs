@@ -34,16 +34,15 @@ impl Seen {
     /// The context of the run asking `req` for `argv` in the working directory, that waited
     /// `queued` elsewhere.
     pub fn new(store: &Store, req: &Request, argv: &[OsString], queued: Option<Duration>) -> Seen {
-        let mut ctx = Context {
+        let dir = std::env::current_dir().ok();
+        let known = dir.zip(store.words_key());
+        let command = known.map(|(dir, key)| command(&key, &dir, argv));
+        let ctx = Context {
             queued_s: queued.map(|q| q.as_secs_f64()),
             light: req.light,
             locks: Some(req.locks.to_string()).filter(|l| !l.is_empty()),
-            ..Context::default()
+            ..command.unwrap_or_default()
         };
-        let dir = std::env::current_dir().ok();
-        if let (Some(dir), Some(key)) = (dir, store.words_key()) {
-            (ctx.words, ctx.tree) = words(&key, &dir, argv);
-        }
         Seen { ctx, before: None }
     }
 
@@ -79,17 +78,22 @@ impl Seen {
     }
 }
 
-/// The hashed words of the command `argv` run in `dir`, those of its launchers left out, and its
-/// worktree's path hashed. Outside a repository the directory is the last element of its path, and
-/// there is no worktree.
-pub fn words(key: &Key, dir: &Path, argv: &[OsString]) -> (Vec<u32>, Option<u32>) {
+/// What tells the command `argv` run in `dir` from others: its words, those of its launchers left out,
+/// its form, and its worktree's path, all hashed. Outside a repository the directory is the last element
+/// of its path, and there is no worktree.
+pub fn command(key: &Key, dir: &Path, argv: &[OsString]) -> Context {
     let root = dir.ancestors().find(|d| d.join(".git").exists());
     let below = match root {
         Some(root) => dir.strip_prefix(root).ok().map(Path::as_os_str),
         None => dir.file_name(),
     };
-    let words = key.words(below.unwrap_or(OsStr::new("")), launchers::command(argv));
-    (words, root.map(|r| key.hash(r.as_os_str().as_bytes())))
+    let argv = launchers::command(argv);
+    Context {
+        words: key.words(below.unwrap_or(OsStr::new("")), argv),
+        form: Some(key.form(argv)),
+        tree: root.map(|r| key.hash(r.as_os_str().as_bytes())),
+        ..Context::default()
+    }
 }
 
 fn counters() -> Option<Counters> {
@@ -125,17 +129,22 @@ mod tests {
         let paths = evenkeel_core::store::Store::open(&dir.join("state"));
         let key = paths.ok().unwrap().words_key().unwrap();
         let argv = ["cargo", "test"].map(OsString::from);
-        let of = |at: &str| words(&key, &dir.join(at), &argv);
+        let of = |at: &str| command(&key, &dir.join(at), &argv);
         let (one, two, app) = (of("one/core/src"), of("two/core/src"), of("two/app"));
-        let out = words(&key, Path::new("/"), &argv);
+        let out = command(&key, Path::new("/"), &argv);
         let timed = ["timeout", "-k", "5", "600", "cargo", "test"].map(OsString::from);
-        let timed = words(&key, &dir.join("one/core/src"), &timed);
+        let timed = command(&key, &dir.join("one/core/src"), &timed);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((one.0.len(), &one.0), (3, &two.0));
+        assert_eq!((one.words.len(), &one.words), (3, &two.words));
         assert_eq!(timed, one);
-        assert!(one.1.is_some() && one.1 != two.1);
-        assert!(app.0[0] != two.0[0] && app.0[1..] == two.0[1..] && app.1 == two.1);
-        assert_eq!(out.1, None);
+        assert!(one.tree.is_some() && one.tree != two.tree);
+        let below = |c: &Context| c.words[1..].to_vec();
+        assert!(app.words[0] != two.words[0] && below(&app) == below(&two));
+        assert_eq!(
+            (app.tree, app.form, out.form),
+            (two.tree, two.form, two.form)
+        );
+        assert!(two.form.is_some() && out.tree.is_none());
     }
 
     /// Mutation: divide by the ticks since boot.

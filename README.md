@@ -188,7 +188,7 @@ stays on this machine. [SECURITY.md](SECURITY.md) has the whole list.
 - **One user on one computer.** It does not queue across machines or between users.
 - **A queue by agreement.** Whatever is not started through evenkeel runs when it likes. evenkeel sees that such
   programs keep the machine busy, but not which.
-- **A new command is heavy** until it has run five times.
+- **A new command is heavy** until it, or one that differs from it only in its values, has run a few times.
 
 ## Where it comes from
 

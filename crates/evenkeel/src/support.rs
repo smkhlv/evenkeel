@@ -12,14 +12,14 @@ use evenkeel_core::config::Mode;
 use evenkeel_core::engine::Engine;
 use evenkeel_core::engine::decide::Clock;
 use evenkeel_core::engine::errors::{ExitClass, Misuse, Refusal, Verb};
-use evenkeel_core::engine::report::{HoldView, SectionInfo, Snapshot, WaitReason};
+use evenkeel_core::engine::report::{HoldView, SectionInfo, Snapshot, WaitReason, section_info};
 use evenkeel_core::engine::tunables::line_s;
 use evenkeel_core::errors::StateError;
 use evenkeel_core::hooks::realtime_offset_ns;
 use evenkeel_core::memsample::Sampler;
 use evenkeel_core::spec::{HoldName, HostNs, Mib, MonoNs, Request, TicketId, WallNs, format_mib};
-use evenkeel_core::store::Ignored;
 use evenkeel_core::store::side::hold_id;
+use evenkeel_core::store::{Ignored, Store};
 use evenkeel_core::watch::Level;
 use evenkeel_core::wire::admitlock::AdmitLock;
 use evenkeel_sys::host;
@@ -147,9 +147,19 @@ pub fn hold_need_text(h: &HoldView) -> String {
     }
 }
 
+/// The live holds that keep others waiting: under the slots rule those that take a slot, which a
+/// light run and one whose command has ended do not.
+pub fn holding(snap: &Snapshot) -> Vec<&HoldView> {
+    let slots = snap.slots().is_some();
+    let holds = snap.holds.iter();
+    holds
+        .filter(|h| !slots || !(h.light || h.child_exited))
+        .collect()
+}
+
 /// The holders of a waiting line at `now`: `; holders: gate pid 4711 mem 3 GiB (3m12s), …`, or
 /// empty without holders.
-pub fn holders_text(holds: &[HoldView], now: WallNs) -> String {
+pub fn holders_text(holds: &[&HoldView], now: WallNs) -> String {
     let each = holds.iter().map(|h| {
         let held = duration_text(since(now, h.start_ns));
         let (label, pid) = (label_text(h.label.as_bytes()), h.pid.get());
@@ -197,6 +207,32 @@ pub fn stuck_text(s: &SectionInfo, now: WallNs) -> Option<String> {
              {pid}` lets it go on"
         )
     })
+}
+
+/// That a process keeps the section which `admit.lock` does not name, and how to find it. A client
+/// writes itself there as soon as it is in, so two looks are enough.
+pub fn nameless_text(store: &Store) -> Option<String> {
+    let named = |s: &SectionInfo| {
+        s.recorded
+            .as_ref()
+            .is_some_and(|a| a.pid != 0 && alive(a.pid))
+    };
+    let nameless = || section_info(store).is_ok_and(|s| s.held && !named(&s));
+    let kept = nameless() && {
+        std::thread::sleep(Duration::from_millis(300));
+        nameless()
+    };
+    kept.then(|| {
+        let lock = store.path().join("admit.lock");
+        let lock = escaped(quoted(lock.as_os_str().as_bytes()));
+        format!("a process that is no evenkeel keeps the queue to itself; `lsof {lock}` names it")
+    })
+}
+
+/// `path` as one word for a shell. No backslash: the terminal's escaping would double it.
+pub fn quoted(path: &[u8]) -> String {
+    let path = String::from_utf8_lossy(path).replace('\'', r#"'"'"'"#);
+    format!("'{path}'")
 }
 
 /// Whether the process `pid` exists: it can be read, or it is another user's.
@@ -284,12 +320,13 @@ pub fn refusal(io: &mut Io, command: &str, r: &Refusal, engine: Option<&Engine>)
         } => format!("evenkeel: {text}"),
         NotAdmittedAtOnce { container, .. } => {
             // A container request waits on no hold, so its holders are not listed.
-            let tail = read(Some(&mut Sampler::new())).map_or_else(String::new, |mut s| {
-                s.holds.retain(|_| !container);
+            let tail = read(Some(&mut Sampler::new())).map_or_else(String::new, |s| {
+                let holds = if *container { Vec::new() } else { holding(&s) };
                 let pid = s.section.recorded.map(|a| a.pid).filter(|&p| p != 0);
                 let by = pid.map_or_else(String::new, |p| format!(" by pid {p}"));
                 let held = format!("; the admission section is held{by}");
-                holders_text(&s.holds, s.now.wall) + if s.section.held { &held } else { "" }
+                let holders = holders_text(&holds, s.now.wall);
+                holders + if s.section.held { &held } else { "" }
             });
             format!("evenkeel: {text}{tail}")
         }
@@ -635,7 +672,7 @@ observe mode switched by hand until switched back, the configuration says enforc
             quiet(&["check"]),
             quiet(&[]),
             quiet(&["check", "e\x1b[2J", ""]),
-            holders_text(&holds, WallNs(NOW)),
+            holders_text(&holds.iter().collect::<Vec<_>>(), WallNs(NOW)),
             holders_text(&[], WallNs(NOW)),
             section(false, Some((me, WallNs(NOW)))),
             section(true, Some((me, WallNs(NOW - 3 * S)))),
@@ -744,10 +781,10 @@ observe mode switched by hand until switched back, the configuration says enforc
 75 trim: evenkeel: trim: no live hold HOLD (it has ended, or the id is not a hold's)
 75 trim: evenkeel: trim: the command of exited has exited; its run is releasing the hold
 75 trim: evenkeel: trim: the command of (no label) has exited; its run is releasing the hold
-75 stop: evenkeel: stop refused: hold HOLD: no such live hold; nothing was sent
+75 stop: evenkeel: stop refused: hold HOLD: no such live hold; `evenkeel cancel` ends a run that still waits; nothing was sent
 75 stop: evenkeel: stop refused: hold HOLD: its command has exited; nothing was sent
 75 stop: evenkeel: stop refused: hold HOLD: not known to be the run's process: the process table cannot be read; nothing was sent
-75 stop: evenkeel: stop refused: hold HOLD: not known to be the run's process: pid 4711 is gone or started after the hold; nothing was sent
+75 stop: evenkeel: stop refused: hold HOLD: not known to be the run's process: pid 4711 is gone or started after the hold; `evenkeel doctor` tells how to find what it left; nothing was sent
 75 stop: evenkeel: stop refused: hold HOLD: no such process; nothing was sent
 75 stop: evenkeel: stop refused: hold HOLD: operation not permitted; nothing was sent
 75 doctor --reset: evenkeel: doctor --reset refused: 1 live hold (pid 4711, hold:three); 2 live tickets (pid 7, ci:o-r\\x1b[2J, pid 8)

@@ -14,7 +14,7 @@ use evenkeel_core::engine::ticket::Waiting;
 use evenkeel_core::spec::{Mib, Request, Untrusted, WallNs, format_mib};
 
 use crate::exit::Io;
-use crate::support::{holders_text, reason_text};
+use crate::support::{holders_text, holding, reason_text};
 use crate::text::{about_text, duration_text, label_text};
 
 /// What the first line adds when stdin is a pipe: the command writing it may hold the memory this
@@ -60,11 +60,11 @@ impl WaitingLine {
         let why = snap.map(|s| reason_text(&w.reason, s, req));
         let why = why.filter(|t| !t.is_empty()).map(|t| format!("; {t}"));
         let now = snap.map_or(WallNs(0), |s| s.now.wall);
-        let mut holds = snap.map_or(&[][..], |s| &s.holds[..]);
+        let mut holds = snap.map(holding).unwrap_or_default();
         let mut place = format!(": position {}", w.position);
         let slots = snap.is_some_and(|s| s.slots().is_some());
         if req.real_memory && !slots && !holds.is_empty() {
-            (place, holds) = (String::new(), &[]);
+            (place, holds) = (String::new(), Vec::new());
         }
         let what = match w.reason {
             WaitReason::LockHeld => {
@@ -87,7 +87,7 @@ impl WaitingLine {
             duration_text(waited),
             why.unwrap_or_default(),
             starts.unwrap_or_default(),
-            holders_text(holds, now),
+            holders_text(&holds, now),
             if first { ADVICE } else { "" },
         )
     }

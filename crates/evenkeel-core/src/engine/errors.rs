@@ -225,6 +225,13 @@ impl Refusal {
                 "no live hold {} (it has ended, or the id is not a hold's)",
                 hold(h)
             ),
+            NoSuchHold {
+                verb: Verb::Stop,
+                hold: h,
+            } => format!(
+                "hold {}: no such live hold; `evenkeel cancel` ends a run that still waits",
+                hold(h)
+            ),
             NoSuchHold { hold: h, .. } => format!("hold {}: no such live hold", hold(h)),
             CommandExited(l) => {
                 let name = match l.as_bytes() {
@@ -239,7 +246,8 @@ impl Refusal {
                 hold(h)
             ),
             PidReused(h, pid) => format!(
-                "hold {}: {owner}: pid {} is gone or started after the hold",
+                "hold {}: {owner}: pid {} is gone or started after the hold; `evenkeel doctor` tells \
+                 how to find what it left",
                 hold(h),
                 pid.get()
             ),

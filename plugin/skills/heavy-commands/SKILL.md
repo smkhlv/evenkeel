@@ -53,6 +53,7 @@ For several commands as one job: `evenkeel run --label nightly -- bash -c 'make 
 |---|---|
 | `… was slow: it took …, usually …` | The run is over, and this says why it took long. It is no fault in the code. See the skill `slow-builds` |
 | A line that says the run goes outside the queue, or is unbudgeted | evenkeel itself has a problem. The command still runs. Tell the user, and run `evenkeel doctor` |
+| `… pid N has kept the queue to itself for …` | Another evenkeel was stopped at the wrong moment, and everybody waits for it. Tell the user. Do not end that process yourself |
 | `memory stop 1 of 3 …` | Only for commands marked as safe to run again: evenkeel stopped this one to protect the machine and starts it again by itself. Do not run it again, and do not change code for it |
 
 A test that failed on a timeout while other heavy commands ran is not yet a broken test. Run it once more

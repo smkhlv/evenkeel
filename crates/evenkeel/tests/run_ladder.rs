@@ -314,8 +314,9 @@ fn three_starts_in_a_row_outside_the_queue_are_told() {
 }
 
 /// While one client keeps the admission section, a run that wants to join the queue names it, and so
-/// does one that waits in it, and `doctor`, as a problem, with what lets the client go on. Mutations:
-/// leave the line out of either wait; let `doctor` say it as a fact.
+/// does one that waits in it, and `doctor`, as a problem, with what lets the client go on. Of a process
+/// that `admit.lock` does not name, a run that wants to join and `doctor` say how to find it. Mutations:
+/// leave the line out of either wait; let `doctor` say it as a fact; say nothing of who has no name.
 #[cfg(feature = "testhooks")]
 #[test]
 fn a_client_that_keeps_the_section_is_named() {
@@ -347,7 +348,36 @@ fn a_client_that_keeps_the_section_is_named() {
         "{said}"
     );
     drop(section);
-    for (run, label) in [(first, "first"), (waits, "waits"), (joins, "joins")] {
+    until("the last one in the queue", || {
+        joins.stderr().contains("waiting for a slot")
+    });
+    let path = s.state().join("admit.lock");
+    std::fs::write(&path, "{\"pid\":2147483647,\"entered_ns\":1}").unwrap();
+    let lock = std::fs::File::open(&path).unwrap();
+    until("the lock without a name", || {
+        evenkeel_sys::fs::try_lock_exclusive(std::os::fd::AsFd::as_fd(&lock)).unwrap()
+    });
+    let late = s.job("late", &[]);
+    let why = format!(
+        "a process that is no evenkeel keeps the queue to itself; `lsof '{}'` names it",
+        path.display()
+    );
+    until("the line about a process without a name", || {
+        (late.stderr()).contains(&format!("evenkeel: waiting to join the queue: {why}"))
+    });
+    let out = s.command().arg("doctor").output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        said.contains(&format!("\nPROBLEM: admission section: {why}\n")),
+        "{said}"
+    );
+    drop(lock);
+    for (run, label) in [
+        (first, "first"),
+        (waits, "waits"),
+        (joins, "joins"),
+        (late, "late"),
+    ] {
         s.started(label);
         assert_eq!(run.finish(), 0, "{label}");
     }

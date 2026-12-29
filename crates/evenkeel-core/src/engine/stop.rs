@@ -1,4 +1,6 @@
-//! `stop`: SIGTERM to the run of a live hold.
+//! `stop`: SIGTERM to the run of a live hold, and to what its command leaves behind.
+
+use std::time::{Duration, Instant};
 
 use crate::engine::Engine;
 use crate::engine::classify::understood;
@@ -14,10 +16,44 @@ const NO_RECORD: &str = "its record cannot be read";
 const EXITED: &str = "its command has exited";
 const MARKED: &str = "it is marked do-not-stop; `evenkeel no-stop <id> --off` takes the mark away";
 
+/// How long a stopped command may take to end before what it started is left to it.
+const ENDS: Duration = Duration::from_secs(2);
+/// How long what a command left behind may take to end by itself.
+const FOLLOWS: Duration = Duration::from_millis(200);
+
 /// The signal went to `pid`, the run of the hold.
-#[derive(Debug, PartialEq, Eq)]
 pub struct Stopped {
     pub pid: Pid,
+    /// The command, which the run passes the signal to, and what that had started by then.
+    command: Vec<ProcRoot>,
+    started: Vec<ProcRoot>,
+}
+
+impl Stopped {
+    /// Ends what the command left behind, and returns it. A shell that gets a SIGTERM dies, and the
+    /// build that it had started goes on without a slot. So once the command has ended, what it had
+    /// started and is still there gets a SIGTERM too, parents first, so that none starts the next
+    /// step in place of a child that ended. A command that takes longer than [`ENDS`] is ending
+    /// what it started, and that is left to it.
+    pub fn end_rest(&self, sampler: &mut Sampler) -> Vec<Pid> {
+        let there = |of: &[ProcRoot]| of.iter().any(|p| evenkeel_sys::proc::exists(p.pid.get()));
+        let over = |of: &[ProcRoot], within: Duration| {
+            let end = Instant::now() + within;
+            while there(of) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            !there(of)
+        };
+        if self.started.is_empty() || !over(&self.command, ENDS) || over(&self.started, FOLLOWS) {
+            return Vec::new();
+        }
+        let Ok(alive) = sampler.alive_each(&self.started) else {
+            return Vec::new();
+        };
+        let left = self.started.iter().zip(alive).filter(|(_, alive)| *alive);
+        let sent = left.filter(|(p, _)| evenkeel_sys::proc::terminate(p.pid.get()).is_ok());
+        sent.map(|(p, _)| p.pid).collect()
+    }
 }
 
 impl Engine {
@@ -38,7 +74,19 @@ impl Engine {
     /// 1 s; then it sends SIGTERM to that pid at once. A listing that fails refuses, and so does a
     /// signal that fails (`ESRCH`, `EPERM`). It writes nothing.
     pub fn stop(&self, hold: &HoldName, sampler: &mut Sampler) -> Result<Stopped, Refusal> {
-        self.stop_listed(hold, |root| sampler.alive(root))
+        let mut below = Default::default();
+        // Before the signal: a process that has ended has no group any more.
+        let pid = self.stop_listed(hold, |root| {
+            let alive = sampler.alive(root);
+            below = sampler.started(root.pid);
+            alive
+        })?;
+        let (command, started) = below;
+        Ok(Stopped {
+            pid,
+            command,
+            started,
+        })
     }
 
     /// `stop`, with the one listing as `alive`.
@@ -46,7 +94,7 @@ impl Engine {
         &self,
         hold: &HoldName,
         alive: impl FnOnce(ProcRoot) -> Result<bool, ListingFailed>,
-    ) -> Result<Stopped, Refusal> {
+    ) -> Result<Pid, Refusal> {
         understood(self.store().read_format())?;
         let live = self.store().live_holds_unlocked()?;
         let none = || Refusal::NoSuchHold {
@@ -75,7 +123,7 @@ impl Engine {
         }
         let sent = evenkeel_sys::proc::terminate(b.pid.get());
         sent.map_err(|e| Refusal::SignalFailed(name(), e.raw_os_error().unwrap_or(0)))?;
-        Ok(Stopped { pid: b.pid })
+        Ok(b.pid)
     }
 }
 
@@ -168,7 +216,7 @@ mod tests {
         };
         let stop = |h: &HoldName| {
             let r = e.stop(h, &mut Sampler::new());
-            r.map_err(|r| (r.exit(), r.text()))
+            r.map(|s| s.pid).map_err(|r| (r.exit(), r.text()))
         };
         let said = |r: Refusal| Err((r.exit(), r.text()));
         let (one, verb, hold) = (Pid::new(1).unwrap(), Verb::Stop, gone.clone());
@@ -192,7 +240,7 @@ mod tests {
             sleep.0.try_reap().unwrap().is_none(),
             "a refused stop ended the sleep"
         );
-        assert_eq!(stop(&ok_), Ok(Stopped { pid }));
+        assert_eq!(stop(&ok_), Ok(pid));
         assert_eq!(sleep.ended(), Some(Exit::Signal(SIGTERM)));
         std::fs::write(s.state().join("FORMAT"), Format { n: 9 }.encode()).unwrap();
         assert_eq!(stop(&ok_), said(Refusal::OtherFormat(9)));

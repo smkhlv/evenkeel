@@ -16,7 +16,7 @@ use evenkeel_sys::proc::{self, ProcEntry, ProcTable, ProcUsage};
 
 use crate::daemons::{self, Kind};
 use crate::hooks;
-use crate::spec::{HostNs, Mib, MonoNs, Pid, ProcRoot};
+use crate::spec::{HostNs, Mib, MonoNs, Pid, ProcRoot, WallNs};
 
 /// The watchdog's sampling period: a run ticks every 2 s.
 pub const PERIOD_NS: i64 = 2_000_000_000;
@@ -271,6 +271,12 @@ impl Sampler {
         Ok(alive_in(self.list()?, &root))
     }
 
+    /// The commands of the run at `pid`, and what they started, in the listing that the last
+    /// [`Sampler::alive`] read ([`started`]).
+    pub fn started(&self, pid: Pid) -> (Vec<ProcRoot>, Vec<ProcRoot>) {
+        started(self.table.entries(), pid, proc::group)
+    }
+
     /// The ancestors of `pid`, its parent first, on one listing of the whole process table; none
     /// when that cannot be read.
     pub fn above(&mut self, pid: Pid) -> Vec<Pid> {
@@ -414,6 +420,45 @@ fn above(procs: &[ProcEntry], pid: Pid) -> Vec<Pid> {
         at = next;
     }
     up
+}
+
+/// The children of `run` in `procs`, and the processes below them, parents first. One that left its
+/// command's process group is not among them, nor what it started: it means to outlive the command, as
+/// a build daemon does.
+fn started(
+    procs: &[ProcEntry],
+    run: Pid,
+    group: impl Fn(i32) -> Option<i32>,
+) -> (Vec<ProcRoot>, Vec<ProcRoot>) {
+    let below = |of: i32| procs.iter().filter(move |p| p.ppid == of && p.pid != of);
+    let root = |p: &ProcEntry| {
+        let pid = Pid::new(p.pid.into())?;
+        Some(ProcRoot {
+            pid,
+            start: WallNs(p.start_ns),
+        })
+    };
+    let commands: Vec<&ProcEntry> = below(run.get()).collect();
+    let mut rest: Vec<&ProcEntry> = Vec::new();
+    for command in &commands {
+        let of = group(command.pid);
+        let mut at = rest.len();
+        let mut parent = command.pid;
+        loop {
+            let new = below(parent).filter(|p| of.is_some() && group(p.pid) == of);
+            let new: Vec<&ProcEntry> = new.filter(|p| p.pid != command.pid).collect();
+            // A listing is no snapshot: parents may go round in it.
+            let new = new
+                .into_iter()
+                .filter(|p| !rest.iter().any(|r| r.pid == p.pid));
+            let new: Vec<&ProcEntry> = new.collect();
+            rest.extend(new);
+            let Some(next) = rest.get(at) else { break };
+            (parent, at) = (next.pid, at + 1);
+        }
+    }
+    let roots = |of: Vec<&ProcEntry>| of.into_iter().filter_map(root).collect();
+    (roots(commands), roots(rest))
 }
 
 /// `root` and every process below it, sorted.
@@ -893,6 +938,38 @@ mod tests {
             .map(|(pid, ppid)| entry(pid, ppid, 0, b"x"))
             .into();
         assert_eq!(descendants(2, &children(&procs)), [2, 3, 4, 5, 6, 7]);
+    }
+
+    // What the command 3 of the run 2 started is what lies below it, parents first whatever their
+    // pids, but for the daemon 7, which has a group of its own, and what that one started; another run's
+    // is not among it, and parents that go round end the walk. Mutations: take every group; sort by pid.
+    #[test]
+    fn what_a_command_started() {
+        let table = [
+            (2, 1),
+            (3, 2),
+            (9, 3),
+            (5, 9),
+            (7, 3),
+            (8, 7),
+            (4, 5),
+            (12, 1),
+            (13, 12),
+        ];
+        let procs: Vec<_> = table.map(|(pid, ppid)| entry(pid, ppid, 0, b"x")).into();
+        let group = |pid| Some(if pid == 7 || pid == 8 { 7 } else { 2 });
+        let pids = |of: Vec<ProcRoot>| of.iter().map(|r| r.pid.get()).collect::<Vec<_>>();
+        let of = |run, procs: &[ProcEntry]| {
+            let (commands, rest) = started(procs, Pid::new(run).unwrap(), group);
+            (pids(commands), pids(rest))
+        };
+        assert_eq!(of(2, &procs), (vec![3], vec![9, 5, 4]));
+        assert_eq!(of(12, &procs), (vec![13], vec![]));
+        assert_eq!(of(4, &procs), (vec![], vec![]));
+        let round: Vec<_> = [(3, 2), (4, 5), (5, 4), (4, 3)]
+            .map(|(pid, ppid)| entry(pid, ppid, 0, b"x"))
+            .into();
+        assert_eq!(of(2, &round), (vec![3], vec![4, 5]));
     }
 
     // A process that exited after the listing cannot be read: it is skipped, and the rest still

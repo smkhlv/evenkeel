@@ -36,6 +36,13 @@ pub fn terminate(pid: i32) -> std::io::Result<()> {
     }
 }
 
+/// The process group of `pid`; `None` when there is no such process.
+pub fn group(pid: i32) -> Option<i32> {
+    // SAFETY: getpgid takes an integer and touches no memory of this process.
+    let group = unsafe { libc::getpgid(pid) };
+    (pid > 0 && group > 0).then_some(group)
+}
+
 /// Whether some process has `pid`. One this process may not signal has it too: another user's, or
 /// any that a sandbox keeps from it. A pid below 1 is a group's or no process's.
 pub fn exists(pid: i32) -> bool {
@@ -64,6 +71,9 @@ mod tests {
         let me = i32::try_from(std::process::id()).unwrap();
         let got = [me, 1, 0, -1, i32::MAX].map(exists);
         assert_eq!(got, [true, true, false, false, false]);
+        let groups = [me, 0, -1, i32::MAX].map(group);
+        assert_eq!(groups[1..], [None; 3]);
+        assert!(groups[0].is_some());
     }
 
     /// SIGTERM reaches the test's own sleep, which is reaped as killed by it within 10 s; pids

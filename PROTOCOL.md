@@ -1354,7 +1354,8 @@ Past a hold or a ticket without a typical run time, nobody can tell. It informs 
 `status`; no admission reads it.
 
 > **Implementation note.** The CLI calls a run light when its label has at least 5 counted runs that
-> measured their memory and its model expects a short and small run (section 20.2). While there is no
+> measured their memory, and its model expects a short and small run and knows commands of the same form
+> as short ones (section 20.2). While there is no
 > model that can say so, runs of the same command alone tell: those of the label with the same `words`
 > (section 20.1), fewer than 48, that ended with 0 or took more than 30 s or 2 GiB, since a command that
 > failed soon says nothing of one that works. The run is light when there are at least 5 of them and the
@@ -1814,6 +1815,7 @@ of section 12 reads them.
 | Key | Type | Content |
 |---|---|---|
 | `words` | array | up to 48 integers of 32 bits, the words of the command, hashed (below) |
+| `form` | integer | the form of the command, hashed (below): the same for the same command with other values |
 | `tree` | integer | the path of the worktree the command ran in, hashed; absent outside a repository |
 | `queued_s` | number | seconds the request had waited in another queue before it came to this one, as its caller said |
 | `cpu_s` | number | CPU seconds of the command and of the build daemons that worked for it (section 23.1): the larger of the rusage's and the ticks' |
@@ -1835,6 +1837,13 @@ split at its spaces and stripped of the quotes, brackets and separators around i
 to a shell gives the words of its commands. A path from the root, also as an option's value, counts as its
 last element, so that a command has the same words in every worktree.
 
+The **form** of a command says what it is, whatever values it is given. It is hashed the same way, from the
+arguments without the launchers before them, joined by a zero byte. An argument that begins with `-` counts
+up to its first `=`. One that has several words, such as a script, counts by those words. Of the others the
+first three count by their word, and each further one as empty; so does each after an option that follows the
+second of them, since it may be that option's value. So `cargo test -p one` and `cargo test -p two` have one
+form, and `cargo test`, `cargo test --workspace` and `cargo test -p one -p two` have three others.
+
 Which runs went on beside a run is not written: `time_ns`, `waited_s` and `ran_s` of the lines say it.
 
 ### 20.2 The model
@@ -1845,10 +1854,14 @@ memory. It knows a run by its label, its words, its worktree, what earlier runs 
 and worktree took, how long ago the last was, and how many runs go on beside it. It never learns from a run
 that had not ended by then.
 
-- **What it says.** A run is light when its foretold run time is under a bound, and nine of ten runs with
-  such a forecast stay under 2 GiB. The bound is 30 s, or less when more than 2 % of the runs of 2 min or
-  more would then have gone past, judged by forecasts of runs the model had not seen; with fewer than 50
-  such runs there is none, and history decides alone (section 12.6). Under the slots rule the foretold run time is
+- **What it says.** A run is light when its foretold run time is under a bound, nine of ten runs with
+  such a forecast stay under 2 GiB, and commands of its `form` are known to be short: at least 3 of its
+  label ended with 0 or took more than 30 s or 2 GiB, and the median of the last 10 of those is at most
+  30 s. A forecast alone would not do: of a command unlike any before it the model says what is usual for
+  its label, which after many tests of one package is short for the whole suite too. The bound is 30 s, or
+  less when more than 2 % of the runs of 2 min or more would then have gone past, judged by forecasts of
+  runs the model had not seen; with fewer than 50 such runs there is none, and history decides alone
+  (section 12.6). Under the slots rule the foretold run time is
   the request's `typical_s`. What a run reserves it does not change. It is not asked about a label with no
   counted run: what it said would be the time of other commands.
 - **When it learns.** At the end of a run, after its slot is free and its line written, when the log has
@@ -2481,8 +2494,10 @@ hold memory, ports or files when the command comes back, although its footprint 
 > here somebody names the run. It reads the process table just before the signal: the process at the hold's
 > `pid` (2 or above) must have started no later than its `start_ns` plus 1 s. It then sends `SIGTERM`
 > to that `pid`, which the run relays to its command, or to the command's process group when it has
-> one of its own; it refuses when the table cannot be read. Such a stop is no round: the command is ended by `SIGTERM`, not by the run's own
-> `SIGKILL`, and is not restarted.
+> one of its own; it refuses when the table cannot be read. Once the command has ended, within 2 s, what
+> was below it in that table, in its process group, and has not ended 200 ms later gets a `SIGTERM` too, parents
+> first: a shell dies of the signal, and the build it had started would go on. Such a stop is no round: the
+> command is ended by `SIGTERM`, not by the run's own `SIGKILL`, and is not restarted.
 
 **Container work** is a run whose command is a container command (section 5.4) or whose process
 tree holds a container client. A stop would kill the client and leave its container running, so it

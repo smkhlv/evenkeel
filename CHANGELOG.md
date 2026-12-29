@@ -48,12 +48,16 @@ changed before that is in its own
 - **A run inside another's command** is recognised also when the command cleared its environment, and when a build daemon
   started it for the command. Before, it waited for the slot of the run that waited for it.
 - **`evenkeel stop` ends any run that is named to it,** unless it is marked do-not-stop. Before, it refused every run that
-  the watchdog may not stop, which here is nearly all of them. `stoppable` in `status --json` follows.
+  the watchdog may not stop, which here is nearly all of them. `stoppable` in `status --json` follows. What a stopped
+  script had started ends with it, where it would go on without a slot.
 - **`evenkeel doctor` also looks at `needs.toml`,** names every table and key in the two settings files that means
-  nothing, a damaged run log, and a process that keeps the queue to itself. A run that such a process keeps out says so
-  after 10 seconds.
+  nothing, a damaged run log, and a process that keeps the queue to itself, also one that is no evenkeel. A run that such a
+  process keeps out says so after 10 seconds.
 - The label that a command gets by itself, and what the model knows it by, are those of the command that launchers run,
-  also when they have options: `timeout -k 5 600 make` is `make`. Homebrew's `gtimeout` counts too.
+  also when they have options: `timeout -k 5 600 make` is `make`. Homebrew's `gtimeout` counts too, and `npx --yes jest`
+  is `npx jest`.
+- A waiting run names as holders those that have a slot, not a run that has ended and left a process behind. A script whose
+  interpreter does not exist is told from one that is missing.
 - A command starts as from a shell: what the caller has at descriptor 3, such as the job server of `make -j`, stays there; a
   relative entry of `PATH` counts; and a script without a `#!` line runs in `/bin/sh`.
 

@@ -614,7 +614,8 @@ fn a_stop_signals_only_the_run_of_a_live_hold() {
             refused(
                 &reused,
                 &format!(
-                    "not known to be the run's process: pid {pid} is gone or started after the hold"
+                    "not known to be the run's process: pid {pid} is gone or started after the hold; \
+                     `evenkeel doctor` tells how to find what it left"
                 ),
             ),
             vec![],
@@ -632,7 +633,14 @@ fn a_stop_signals_only_the_run_of_a_live_hold() {
             refused(&exited, "its command has exited"),
             vec![],
         ),
-        (gone.clone(), refused(&gone, "no such live hold"), vec![]),
+        (
+            gone.clone(),
+            refused(
+                &gone,
+                "no such live hold; `evenkeel cancel` ends a run that still waits",
+            ),
+            vec![],
+        ),
     ];
     let hooks = s.0.join("hooks");
     if cfg!(feature = "testhooks") {

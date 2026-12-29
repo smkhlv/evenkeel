@@ -18,7 +18,7 @@ use super::status::unread;
 use crate::cli::RunOpts;
 use crate::exit::{ExitStatus, Io};
 use crate::support::{
-    RealClock, holders_text, open_engine, problem, quiet_labels, said, since, slots_text,
+    RealClock, holders_text, holding, open_engine, problem, quiet_labels, said, since, slots_text,
 };
 use crate::text::{about_text, count, duration_text, label_text};
 
@@ -167,5 +167,5 @@ fn waits_for(req: &Request, snap: &Snapshot) -> String {
         n => format!("; {} in the queue already", count(n, "run")),
     };
     let what = slots_text(snap).unwrap_or_else(|| "not enough memory is free".into());
-    format!("{what}{ahead}{}", holders_text(&snap.holds, now))
+    format!("{what}{ahead}{}", holders_text(&holding(snap), now))
 }

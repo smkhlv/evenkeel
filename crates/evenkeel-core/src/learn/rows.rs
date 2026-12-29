@@ -12,6 +12,7 @@ pub struct Seen {
     pub label: u32,
     pub tree: Option<u32>,
     pub words: Vec<u32>,
+    pub form: Option<u32>,
     /// Whether it says how long the same command will take another time.
     pub tells: bool,
     /// What is to be foretold of it, as a logarithm; a run that is about to start has none.
@@ -22,6 +23,8 @@ pub struct Seen {
 pub const FIGURES: usize = 14;
 /// How many of the latest runs of one kind a figure rests on.
 const LATEST: usize = 10;
+/// How many runs of a form say what is usual for it.
+const FEW: usize = 3;
 /// How long ago counts as never, in the logarithm of minutes.
 const NEVER: f64 = 9.0;
 
@@ -30,6 +33,9 @@ const NEVER: f64 = 9.0;
 pub struct Row {
     pub figures: [f64; FIGURES],
     pub words: Vec<u32>,
+    /// The middle of the latest runs of its command's form; `None` with fewer than [`FEW`]. No model is
+    /// told of it: it says whether the model has seen anything like the command.
+    pub usual: Option<f64>,
 }
 
 /// The ended runs of one label, in the order they ended.
@@ -43,6 +49,8 @@ struct Past {
     value: f64,
     tree: Option<u32>,
     command: u64,
+    /// Of a run that tells of its command.
+    form: Option<u32>,
 }
 
 /// The runs that a run at some moment knows of, and the value of a run nothing is known of.
@@ -72,6 +80,7 @@ impl History {
             value: r.value,
             tree: r.tree,
             command: command(&r.words),
+            form: r.form.filter(|_| r.tells),
         });
     }
 
@@ -94,6 +103,7 @@ impl History {
         let tree = latest(LATEST, &here);
         let same = latest(LATEST, &|p| p.command == this);
         let both = latest(LATEST, &|p| here(p) && p.command == this);
+        let form = latest(LATEST, &|p| p.form.is_some() && p.form == r.form);
         // A mean of few runs leans on what is known of the wider kind.
         let toward = |of: &[f64], wider: f64, weight: f64| {
             (of.iter().sum::<f64>() + weight * wider) / (of.len() as f64 + weight)
@@ -126,6 +136,7 @@ impl History {
             words: std::iter::once(r.label)
                 .chain(r.words.iter().copied())
                 .collect(),
+            usual: median(&form).filter(|_| form.len() >= FEW),
         }
     }
 }

@@ -189,8 +189,10 @@ impl Turn {
 /// A run about to start, as a model needs to know it.
 pub struct Ask<'a> {
     pub label: &'a Label,
-    /// The words of its command and its worktree, hashed as its line in the log will have them.
+    /// The words of its command, their form and its worktree, hashed as its line in the log will have
+    /// them.
     pub words: &'a [u32],
+    pub form: Option<u32>,
     pub tree: Option<u32>,
     pub now: WallNs,
     /// How many runs go on beside it.
@@ -204,8 +206,8 @@ pub struct Forecast {
     pub ran_s: f64,
     /// The memory that nine of ten such runs stay under.
     pub peak: Option<Kib>,
-    /// Whether it is expected to be short enough, and small enough, to go past the queue; `None` when
-    /// the model has not seen enough to say.
+    /// Whether it is expected to be short enough, and small enough, to go past the queue, which nothing
+    /// is that is unlike whatever ran before; `None` when the model has not seen enough to say.
     pub light: Option<bool>,
 }
 
@@ -230,6 +232,7 @@ fn seen(runs: &[RunRecord], value: impl Fn(&RunRecord) -> Option<f64>) -> Vec<Se
             label: word(&r.label),
             tree: r.ctx.tree,
             words: r.ctx.words.clone(),
+            form: r.ctx.form,
             tells: runstats::tells(r),
             value: value(r)?,
         })
@@ -278,28 +281,40 @@ fn ahead(kind: Kind, rows: &[Row], y: &[f64], from: usize) -> Option<Vec<f64>> {
         .filter(|s| s.iter().all(|v| v.is_finite()))
 }
 
+/// Whether the runs of the row's form are short ones as a rule. A forecast of a command unlike any that
+/// ran is that of its label: after many a quick test of one crate, that of the whole suite is quick too.
+fn known_short(row: &Row) -> bool {
+    row.usual.is_some_and(|v| v <= SHORT_S.ln())
+}
+
 /// The value under which a run counts as light: that of a short one, or a lower one when more than
-/// [`SLIP`] of the heavy runs among `y` were foretold less. `None` with too few of them to say.
-fn light_under(said: &[f64], y: &[f64]) -> Option<f64> {
-    let heavy = said.iter().zip(y).filter(|(_, y)| **y >= HEAVY_S.ln());
-    let mut heavy: Vec<f64> = heavy.map(|(s, _)| *s).collect();
-    heavy.sort_by(f64::total_cmp);
-    let at = (heavy.len() as f64 * SLIP) as usize;
-    heavy
-        .get(at)
-        .filter(|_| heavy.len() >= LEAST_HEAVY)
-        .map(|v| v.min(SHORT_S.ln()))
+/// [`SLIP`] of the heavy runs among `y` would have got past, foretold less and `known` to be short.
+/// `None` with too few of them to say.
+fn light_under(said: &[f64], y: &[f64], known: &[bool]) -> Option<f64> {
+    let heavy = said.iter().zip(y).zip(known);
+    let heavy = heavy.filter(|((_, y), _)| **y >= HEAVY_S.ln());
+    let all = heavy.clone().count();
+    let mut may_pass: Vec<f64> = heavy
+        .filter(|(_, known)| **known)
+        .map(|((s, _), _)| *s)
+        .collect();
+    may_pass.sort_by(f64::total_cmp);
+    let under = may_pass.get((all as f64 * SLIP) as usize);
+    let short = SHORT_S.ln();
+    (all >= LEAST_HEAVY).then(|| under.map_or(short, |v| v.min(short)))
 }
 
 /// Tries `kind` on the rows from `from` on: what it said of each from the rows before it, and how
 /// it did from the second step on, since no forecast comes before the first to take the bound of a
-/// light run from.
-fn tried(kind: Kind, rows: &[Row], y: &[f64], from: usize) -> Option<(Vec<f64>, Score)> {
+/// light run from. With it the bound that all of them give.
+fn tried(kind: Kind, rows: &[Row], y: &[f64], from: usize) -> Option<(Option<f64>, Score)> {
     let (said, y) = (ahead(kind, rows, y, from)?, y.get(from..)?);
-    let past = let_past(&said, y);
+    let known: Vec<bool> = rows.iter().skip(from).map(known_short).collect();
+    let past = let_past(&said, y, &known);
     let first = said.len().div_ceil(STEPS);
     let score = score(said.get(first..)?, y.get(first..)?, past.get(first..)?);
-    Some((said, score))
+    let light = light_under(&said, y, &known);
+    Some((light, score))
 }
 
 /// How the forecasts `said` of the values `y` did, a run with `past` being let past the queue.
@@ -328,14 +343,15 @@ fn score(said: &[f64], y: &[f64], past: &[bool]) -> Score {
 
 /// The rows of `said` that would go past the queue, each judged by the bound that the steps
 /// before its own give.
-fn let_past(said: &[f64], y: &[f64]) -> Vec<bool> {
+fn let_past(said: &[f64], y: &[f64], known: &[bool]) -> Vec<bool> {
     let step = said.len().div_ceil(STEPS).max(1);
     let one = |(i, chunk): (usize, &[f64])| {
-        let known = i * step;
-        let before = said.get(..known).zip(y.get(..known));
-        let under = before.and_then(|(s, y)| light_under(s, y));
-        let past = |s: &f64| under.is_some_and(|u| *s < u);
-        chunk.iter().map(past).collect::<Vec<bool>>()
+        let at = i * step;
+        let before = said.get(..at).zip(y.get(..at)).zip(known.get(..at));
+        let under = before.and_then(|((s, y), k)| light_under(s, y, k));
+        let past = |(s, known): (&f64, &bool)| *known && under.is_some_and(|u| *s < u);
+        let known = known.iter().skip(at);
+        chunk.iter().zip(known).map(past).collect::<Vec<bool>>()
     };
     said.chunks(step).enumerate().flat_map(one).collect()
 }
@@ -410,8 +426,7 @@ impl Model {
         }
         let (rows, y, unknown) = table(latest);
         let half = latest.len() / 2;
-        let (said, score) = tried(kind, &rows, &y, half)?;
-        let light = light_under(&said, y.get(half..)?);
+        let (light, score) = tried(kind, &rows, &y, half)?;
         Some(Model {
             schema: SCHEMA,
             kind,
@@ -430,7 +445,7 @@ impl Model {
 
     /// What this model says of the run `ask`, whose label's past `runs` are.
     pub fn foretell(&self, ask: &Ask<'_>, runs: &[RunRecord]) -> Option<Forecast> {
-        let ln = |value: &dyn Fn(&RunRecord) -> Option<f64>, unknown, fit: &dyn Fn(&Row) -> f64| {
+        let row = |value: &dyn Fn(&RunRecord) -> Option<f64>, unknown| {
             let mut history = History::new(unknown);
             let mut past = seen(runs, value);
             past.sort_by(|a, b| a.end.total_cmp(&b.end));
@@ -442,21 +457,25 @@ impl Model {
                 label: word(ask.label),
                 tree: ask.tree,
                 words: ask.words.to_vec(),
+                form: ask.form,
                 tells: false,
                 value: unknown,
             };
-            Some(fit(&history.row(&run, ask.live))).filter(|v| v.is_finite())
+            history.row(&run, ask.live)
         };
-        let ran_s = ln(&time_of, self.unknown, &|r| self.fit.foretell(r))?.exp();
+        let finite = |ln: f64| Some(ln).filter(|v| v.is_finite());
+        let time = row(&time_of, self.unknown);
+        let ran_s = finite(self.fit.foretell(&time))?.exp();
         let peak = self.peak.as_ref().and_then(|p| {
-            let ln = ln(&peak_of, p.unknown, &|r| p.fit.foretell(r))? + p.above;
+            let ln = finite(p.fit.foretell(&row(&peak_of, p.unknown)))? + p.above;
             Some(Kib(ln.exp().min((1u64 << 40) as f64) as u64))
         });
         let small = peak.map(|p| p.0 <= SHORT_PEAK.0 * 1024);
+        let light = small.zip(self.light_s);
         Some(Forecast {
             ran_s,
             peak,
-            light: small.zip(self.light_s).map(|(small, s)| small && ran_s < s),
+            light: light.map(|(small, s)| small && ran_s < s && known_short(&time)),
         })
     }
 

@@ -4,7 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::BorrowedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use evenkeel_core::spec::MonoNs;
@@ -111,6 +111,10 @@ fn not_started(program: &OsStr, e: SpawnError) -> NotStarted {
         SpawnError::NotFound if !bytes.contains(&b'/') => (
             ExitStatus::NotFound,
             format!("exec: \"{name}\": executable file not found in $PATH"),
+        ),
+        SpawnError::NotFound if Path::new(program).exists() => (
+            ExitStatus::NotFound,
+            format!("fork/exec {name}: the interpreter that its first line names does not exist"),
         ),
         SpawnError::NotFound | SpawnError::RelativePathEntry => (
             ExitStatus::NotFound,

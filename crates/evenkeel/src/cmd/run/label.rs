@@ -13,6 +13,8 @@ use crate::{launchers, support};
 
 /// How many words a shape has at most, the program's included.
 const SHAPE_WORDS: usize = 3;
+/// Options that no program gives a value, and that `npx` often has before the tool it is to run.
+const YES: [&[u8]; 2] = [b"-y", b"--yes"];
 /// The longest `git` may take: a hung one costs the run at most this.
 const GIT_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -56,7 +58,8 @@ fn shape(argv: &[OsString]) -> Vec<u8> {
             && !b.contains(&b'=')
             && !b.contains(&b'.')
     };
-    let words = args.iter().take_while(wordlike).take(SHAPE_WORDS - 1);
+    let args = args.iter().skip_while(|a| YES.contains(&a.as_bytes()));
+    let words = args.take_while(wordlike).take(SHAPE_WORDS - 1);
     let words = std::iter::once(base(program.as_bytes())).chain(words.map(|a| a.as_bytes()));
     words.collect::<Vec<_>>().join(&b' ')
 }
@@ -115,7 +118,7 @@ mod tests {
     /// The shapes: the program's name and the words after it, up to an option, a number, a path
     /// or an assignment, of the command that the launchers before it run; one whose command cannot be
     /// told keeps its own name, and the log gets no word that may be a secret. Mutations: take the
-    /// shape of `argv` itself; take the words after an option.
+    /// shape of `argv` itself; take the words after any option.
     #[test]
     fn the_shape_of_a_command() {
         let rows = [
@@ -128,6 +131,7 @@ mod tests {
             ("make CC=clang all", "make"),
             ("node 8080", "node"),
             ("caffeinate make", "make"),
+            ("npx --yes jest --ci", "npx jest"),
             ("env A=1 make", "make"),
             ("nice make", "make"),
             ("nohup make", "make"),

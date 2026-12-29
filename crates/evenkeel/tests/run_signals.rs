@@ -171,6 +171,44 @@ fn a_run_that_nobody_marked_can_be_stopped_by_name() {
     assert_eq!(ends, [(143, 0)]);
 }
 
+/// A script that is stopped by name dies, and what it had started, which nothing told, ends with it: the
+/// build it waits for and what that runs. What left the script's group to outlive it goes on. The
+/// command prints whom it told. Mutations: leave the rest alone; end what left the group too.
+#[test]
+fn what_a_stopped_script_had_started_ends_too() {
+    let s = Scratch::new("signals-rest");
+    let mut cmd = s.command();
+    cmd.args(["run", "--label", "script", "--", "/bin/bash", "-c"]);
+    // Each one ends with the file `on` too, so that a test that fails leaves nothing running. With `-m` a
+    // background job has a group of its own.
+    let on = "echo $$ > $0; while test -e on; do sleep 0.02; done";
+    let script = format!(
+        "touch on; set -m; sh -c '{on}' apart & set +m; \
+         sh -c 'sh -c \"$1\" deep & {on}' build '{on}'; touch next"
+    );
+    cmd.arg(script).current_dir(&s.0);
+    let run = support::Run {
+        child: std::cell::RefCell::new(cmd.spawn().unwrap()),
+        err: s.path("err"),
+        release: s.path("release"),
+    };
+    let [apart, build, deep] = ["apart", "build", "deep"].map(|f| pid_in(&s.path(f)));
+    let hold = s.hold_of("script").unwrap();
+    let id = evenkeel_core::store::side::hold_id(&hold.0).unwrap();
+    let out = s.command().args(["stop", &id.format()]).output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(run.exited(support::BOUND), Some(143));
+    until("the end of what it had started", || {
+        !alive(build) && !alive(deep)
+    });
+    assert!(alive(apart), "{said}");
+    let told = format!("\nevenkeel: and to what it left behind: pid {build}, ");
+    assert!(said.contains(&told), "{said}");
+    std::fs::remove_file(s.path("on")).unwrap();
+    until("the end of the one apart", || !alive(apart));
+    assert!(!s.path("next").exists());
+}
+
 /// Whether `pid` is stopped.
 fn stopped(pid: i32) -> bool {
     state(pid).is_some_and(|s| s.starts_with('T'))

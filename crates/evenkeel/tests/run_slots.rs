@@ -294,8 +294,8 @@ fn a_run_inside_another_takes_no_lock() {
     assert_eq!(said, want);
 }
 
-/// A process its command left behind keeps the hold and neither its slot nor its lock. Mutation:
-/// count every live hold.
+/// A process its command left behind keeps the hold and neither its slot nor its lock, and whoever
+/// waits is told of the run that has the slot alone. Mutations: count every live hold; name every one.
 #[test]
 fn a_process_left_behind_keeps_no_slot_and_no_lock() {
     let s = scratch("left", "slots = 1");
@@ -309,9 +309,17 @@ fn a_process_left_behind_keeps_no_slot_and_no_lock() {
     assert!(out.status.success(), "{out:?}");
     let b = s.job("b", &["--lock", "phone"]);
     s.started("b");
+    let c = s.job("c", &[]);
+    until("the waiting line", || c.stderr().contains("; holders: "));
     assert_eq!(b.finish(), 0);
+    s.started("c");
+    assert_eq!(c.finish(), 0);
     let left = String::from_utf8(out.stdout).unwrap();
     let _ = std::process::Command::new("kill").arg(left.trim()).status();
+    let said = c.stderr();
+    let (_, holders) = said.split_once("; holders: ").unwrap();
+    assert!(holders.starts_with("b pid "), "{said}");
+    assert!(!holders.contains("a pid "), "{said}");
 }
 
 /// What becomes of a run of the crowd below.
@@ -457,7 +465,8 @@ fn a_crowd_keeps_to_the_slots_and_the_locks() {
 /// Once there is a model, the words of a command say whether it is light and how long it will take,
 /// also when it never ran with all of them before, of which history says nothing. The first run that
 /// ends learns from the log by itself. Mutations: no `learn` at a run's end; `light` that never asks the
-/// model; the model asked about a label it has seen no run of.
+/// model; the model asked about a label it has seen no run of, or without the command's form; a run whose
+/// line does not say its form.
 #[test]
 fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
     let s = scratch("model", "rule = \"slots\"");
@@ -465,9 +474,11 @@ fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
     let argv =
         |word: &str, n: i64| ["/bin/sh", "-c", script, word, &n.to_string()].map(OsString::from);
     let store = s.store();
-    let words = |word: &str, n: i64| {
-        let key = store.words_key().unwrap();
-        key.words(s.0.file_name().unwrap(), &argv(word, n))
+    let key = store.words_key().unwrap();
+    let command = |word: &str, n: i64| Context {
+        words: key.words(s.0.file_name().unwrap(), &argv(word, n)),
+        form: Some(key.form(&argv(word, n))),
+        ..Context::default()
     };
     let hour_ago = WallNs(wall_ns() - 3_600_000_000_000);
     for i in 0..400 {
@@ -477,10 +488,7 @@ fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
             label: Label::new(b"t".to_vec()).unwrap(),
             ran_s: if long { 600.0 } else { 5.0 },
             mem_peak_kib: Some(Kib(if long { 3 << 20 } else { 200 << 10 })),
-            ctx: Context {
-                words: words(if long { "full" } else { "quick" }, i),
-                ..Context::default()
-            },
+            ctx: command(if long { "full" } else { "quick" }, i),
             ..RunRecord::default()
         };
         store.append_run(&run).ok().unwrap();
@@ -502,25 +510,29 @@ fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
     };
     // The label's own history: one run in three was long, and none was this command.
     assert_eq!(start("quick", 1000), (false, 600));
+    let last = store.read_runs().ok().unwrap().0.pop().unwrap();
+    assert_eq!(last.ctx.form, command("quick", 1000).form);
     assert!(s.state().join("log/model.json").exists());
     let (light, typical_s) = start("quick", 1001);
     assert!(light && typical_s < 20, "{light} {typical_s}");
     let (light, typical_s) = start("full", 1002);
     assert!(!light && typical_s > 200, "{light} {typical_s}");
-    // What it says to whoever asks first: nothing of a label it has seen no run of.
-    let estimate = |label: &str| {
+    // What it says to whoever asks first: nothing of a label it has seen no run of, and a command that is
+    // unlike all before it is not light, however quick its words sound.
+    let estimate = |label: &str, more: &[&str]| {
         let mut cmd = s.command();
         cmd.args(["estimate", "--json", "--label", label, "--"]);
-        let out = cmd.args(argv("quick", 1003)).current_dir(&s.0);
-        let out = out.output().unwrap();
+        let cmd = cmd.args(argv("quick", 1003)).args(more);
+        let out = cmd.current_dir(&s.0).output().unwrap();
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    let known = estimate("t");
+    let known = estimate("t", &[]);
     assert_eq!(
         (&known["light"], known["ran_s"].as_u64() < Some(20)),
         (&true.into(), true)
     );
-    let other = estimate("u");
+    assert_eq!(estimate("t", &["--all"])["light"], false);
+    let other = estimate("u", &[]);
     assert_eq!(
         (&other["light"], &other["ran_s"]),
         (&false.into(), &Value::Null)

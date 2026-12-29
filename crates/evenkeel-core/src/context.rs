@@ -19,6 +19,8 @@ use crate::store::policy::FILE_MODE;
 pub const MAX_WORDS: usize = 48;
 /// The random key of the words, in `log/`: 16 bytes, made by the first run that needs it.
 const KEY: &str = "words.key";
+/// How many words tell what a command does, its program included.
+const TELLING: usize = 3;
 /// The longest `would` a reader takes.
 const MAX_WOULD: usize = 32;
 
@@ -30,6 +32,9 @@ pub struct Context {
     /// The command's words, hashed; the first is the directory it ran in, below its worktree.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<u32>,
+    /// The command's form, hashed ([`Key::form`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form: Option<u32>,
     /// Its worktree's path, hashed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tree: Option<u32>,
@@ -127,6 +132,29 @@ impl Key {
         let dir = [b"dir:", dir.as_bytes()].concat();
         let words = std::iter::once(dir).chain(argv.iter().flat_map(|a| spoken(a.as_bytes())));
         words.take(MAX_WORDS).map(|w| self.hash(&w)).collect()
+    }
+
+    /// The form of the command `argv`: what it shares with the same command given other values. Its
+    /// first [`TELLING`] words count as they are, up to an option after its second, whose value the next
+    /// may be; each option without the value after its `=`, a script passed as text as it is, and of any
+    /// other word only that there is one.
+    pub fn form(&self, argv: &[OsString]) -> u32 {
+        let mut telling = TELLING;
+        let mut one = |arg: &OsString| {
+            let arg = arg.as_bytes();
+            if arg.len() > 1 && arg.starts_with(b"-") {
+                if telling < TELLING - 1 {
+                    telling = 0;
+                }
+                return arg.split(|b| *b == b'=').next().unwrap_or(arg).to_vec();
+            }
+            let words = spoken(arg);
+            let told = words.len() > 1 || telling > 0;
+            telling = telling.saturating_sub(1);
+            if told { words.join(&b' ') } else { Vec::new() }
+        };
+        let form: Vec<Vec<u8>> = argv.iter().map(&mut one).collect();
+        self.hash(&form.join(&0))
     }
 }
 
@@ -250,6 +278,53 @@ mod tests {
         assert_ne!(key.words(OsStr::new("make"), &argv)[0], got[1]);
         let long = vec![OsString::from("a b c"); 40];
         assert_eq!(key.words(OsStr::new(""), &long).len(), MAX_WORDS);
+    }
+
+    /// Other values leave the form of a command as it is; another target, also after the program's own
+    /// options, another option or none, one word more and another script do not. Mutations: a form of
+    /// options alone; of the values too; a script as a value like any other; an option before the target
+    /// that hides it.
+    #[test]
+    fn the_form_of_a_command() {
+        let key = Key::new([7; 16]);
+        let form = |line: &str| {
+            let argv = line.split(' ').map(|w| w.replace('_', " ").into());
+            key.form(&argv.collect::<Vec<OsString>>())
+        };
+        let same = [
+            ("cargo test -p tiny", "cargo test -p huge"),
+            (
+                "cargo test -p a --test=x one",
+                "cargo test -p b --test=y two",
+            ),
+            (
+                "/w/one/ios/scripts/test.sh x -q a",
+                "/w/two/ios/scripts/test.sh x -q b",
+            ),
+            ("sh -c cd_/w/one;_make x y", "sh -c cd_/v/one;_make x z"),
+            ("cargo -q test -p tiny", "cargo -q test -p huge"),
+        ];
+        for (a, b) in same {
+            assert_eq!(form(a), form(b), "{a} | {b}");
+        }
+        let other = [
+            ("cargo test -p tiny", "cargo test --workspace"),
+            ("cargo test -p tiny", "cargo test"),
+            ("cargo test -p tiny", "cargo test -p tiny -p huge"),
+            ("cargo test -p tiny", "cargo test -p tiny one"),
+            ("cargo test -p tiny", "cargo test --package tiny"),
+            ("./gradlew :app:help -q", "./gradlew :app:check -q"),
+            (
+                "docker run x sh -c make_help",
+                "docker run x sh -c make_check",
+            ),
+            ("make -j4", "make x"),
+            ("make -j4 clean", "make -j4 all"),
+            ("npx --yes -q prettier", "npx --yes -q jest"),
+        ];
+        for (a, b) in other {
+            assert_ne!(form(a), form(b), "{a} | {b}");
+        }
     }
 
     /// The key is made once, is the same for the next run, is private, differs between machines,

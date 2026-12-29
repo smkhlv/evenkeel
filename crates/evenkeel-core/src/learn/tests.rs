@@ -48,6 +48,7 @@ fn run(i: usize, full: bool, ran_s: f64, peak_mib: f64) -> RunRecord {
         mem_peak_kib: Some(Kib((peak_mib * 1024.0) as u64)),
         ctx: Context {
             words: vec![5, if full { FULL } else { QUICK }],
+            form: Some(if full { FULL } else { QUICK }),
             tree: Some(9),
             ..Context::default()
         },
@@ -63,6 +64,7 @@ fn ask<'a>(label: &'a Label, words: &'a [u32], n: usize) -> Ask<'a> {
     Ask {
         label,
         words,
+        form: words.last().copied(),
         tree: Some(9),
         now: WallNs(1_790_000_000_000_000_000 + n as i64 * 60_000_000_000),
         live: 0,
@@ -100,6 +102,42 @@ fn the_words_tell_a_quick_run_from_a_full_one() {
     let m = Model::learn(&big, 1, WallNs(0), None, false).unwrap();
     let quick = m.foretell(&ask(&l, &[5, QUICK], 400), &big).unwrap();
     assert_eq!((quick.ran_s < 8.0, quick.light), (true, Some(false)));
+}
+
+/// A command unlike any before it is not light, whatever its label's runs were like: a suite after many
+/// quick tests of one crate. Nor is one that ran twice, one that failed each time, or one of a form that is
+/// more often long; what ran three times and was short is. Mutations: leave the form out of `light`; take
+/// two runs, or a failed one, for enough; ask for one short run only.
+#[test]
+fn what_nothing_like_it_ran_is_not_light() {
+    let mut runs = log(400);
+    let l = label("cargo test");
+    // What the model says for the words of a quick run, with another form.
+    let light = |runs: &[RunRecord], form| {
+        let m = Model::learn(runs, 1, WallNs(0), None, false).unwrap();
+        let ask = Ask {
+            form,
+            ..ask(&l, &[5, QUICK], runs.len())
+        };
+        let said = m.foretell(&ask, runs).unwrap();
+        assert!(said.ran_s < m.light_s.unwrap(), "{said:?}");
+        said.light.unwrap()
+    };
+    assert!(light(&runs, Some(QUICK)));
+    assert!(!light(&runs, Some(1)) && !light(&runs, None));
+    let another = |runs: &mut Vec<RunRecord>, exit, ran_s| {
+        let mut r = run(runs.len(), false, ran_s, 200.0);
+        (r.exit, r.ctx.form) = (exit, Some(1));
+        runs.push(r);
+    };
+    another(&mut runs, 0, 5.0);
+    another(&mut runs, 0, 5.0);
+    (0..5).for_each(|_| another(&mut runs, 101, 5.0));
+    assert!(!light(&runs, Some(1)));
+    another(&mut runs, 0, 5.0);
+    assert!(light(&runs, Some(1)));
+    (0..4).for_each(|_| another(&mut runs, 0, 60.0));
+    assert!(!light(&runs, Some(1)));
 }
 
 /// Without enough runs there is no model, without enough heavy ones no bound for a light run,
@@ -159,18 +197,25 @@ fn nothing_is_learned_from_the_future() {
 fn the_bound_of_a_light_run() {
     let heavy = HEAVY_S.ln() + 1.0;
     let said: Vec<f64> = (0..100).map(f64::from).collect();
-    let y = vec![heavy; 100];
-    let under = light_under(&said, &y).unwrap();
-    assert_eq!(said.iter().filter(|s| **s < under).count(), 2);
-    assert_eq!(light_under(&said[..49], &y[..49]), None);
-    assert!(light_under(&said[..50], &y[..50]).is_some());
-    assert_eq!(light_under(&said[20..], &y[20..]), Some(SHORT_S.ln()));
+    let (y, known) = (vec![heavy; 500], vec![true; 500]);
+    let under = |n: std::ops::Range<usize>| light_under(&said[n.clone()], &y[n.clone()], &known[n]);
+    let bound = under(0..100).unwrap();
+    assert_eq!(said.iter().filter(|s| **s < bound).count(), 2);
+    assert_eq!(under(0..49), None);
+    assert!(under(0..50).is_some());
+    assert_eq!(under(20..100), Some(SHORT_S.ln()));
+    // Those that could not pass anyway lower no bound, but they are heavy runs like the others.
+    let odd: Vec<bool> = (0..100).map(|i| i % 2 == 1).collect();
+    assert_eq!(light_under(&said, &y[..100], &odd), Some(SHORT_S.ln()));
+    let first: Vec<bool> = (0..100).map(|i| i < 3).collect();
+    assert_eq!(light_under(&said, &y[..100], &first), Some(2.0));
     // Each step is judged by the bound of the steps before it: the first by none.
-    let past = let_past(&vec![-1.0; 500], &vec![heavy; 500]);
+    let past = let_past(&vec![-1.0; 500], &y, &known);
     assert_eq!(past.iter().filter(|p| **p).count(), 0);
     let mut said = vec![9.0; 500];
     said[300..].iter_mut().for_each(|s| *s = 1.0);
-    let past = let_past(&said, &vec![heavy; 500]);
+    assert!(!let_past(&said, &y, &vec![false; 500]).contains(&true));
+    let past = let_past(&said, &y, &known);
     let first = past.iter().position(|p| *p);
     assert_eq!((first, past[399], past[400]), (Some(300), true, false));
 }

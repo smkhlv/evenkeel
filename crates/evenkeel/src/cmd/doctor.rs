@@ -32,7 +32,9 @@ use crate::cmd::learn;
 use crate::cmd::setup::{self, Installed, PLUGIN, PluginState};
 use crate::cmd::status::{degraded_since, unread};
 use crate::exit::{ExitStatus, Io};
-use crate::support::{RealClock, ignored_text, refusal, section_holder_text, since, stuck_text};
+use crate::support::{
+    RealClock, ignored_text, nameless_text, quoted, refusal, section_holder_text, since, stuck_text,
+};
 use crate::text::{count, duration_text, escaped, label_text, plural};
 
 /// How long `--clear` waits to enter the admission section.
@@ -298,7 +300,10 @@ fn findings(f: &mut Findings) -> ExitStatus {
         }
     });
     readings(f, &snap, &mut sampler);
-    match stuck_text(&snap.section, snap.now.wall) {
+    let kept = stuck_text(&snap.section, snap.now.wall);
+    let store = || Store::open_read_only(&paths.state_dir).ok().flatten();
+    let kept = kept.or_else(|| nameless_text(&store().filter(|_| snap.section.held)?));
+    match kept {
         Some(why) => f.problem(format!("admission section: {why}")),
         None if snap.section.held => {
             let holder = section_holder_text(&snap.section, snap.now.wall);
@@ -523,12 +528,6 @@ fn filesystem(dir: &Path) -> Result<(), StateError> {
         Ok(FsKind::Refused(kind)) => Err(StateError::RefusedFilesystem { path, kind }),
         Err(e) => Err(Op::Statfs.at(base, e)),
     }
-}
-
-/// `path` as one word for a shell. No backslash: the terminal's escaping would double it.
-fn quoted(path: &[u8]) -> String {
-    let path = String::from_utf8_lossy(path).replace('\'', r#"'"'"'"#);
-    format!("'{path}'")
 }
 
 /// The state error that kept the directory from being read. A state directory open to group or

@@ -20,7 +20,7 @@ use super::line::WaitingLine;
 use super::signals;
 use crate::cli::RunOpts;
 use crate::exit::Io;
-use crate::support::{RealClock, held_long, stuck_text};
+use crate::support::{RealClock, held_long, nameless_text, stuck_text};
 
 /// How long `--no-wait` tries to publish its ticket.
 const NO_WAIT_FOR: Duration = Duration::from_secs(1);
@@ -87,7 +87,8 @@ pub fn wait<'e>(
         let now = RealClock.now();
         if now.mono >= next_line {
             let section = section_info(engine.store()).unwrap_or_default();
-            if let Some(why) = stuck_text(&section, now.wall) {
+            let why = stuck_text(&section, now.wall);
+            if let Some(why) = why.or_else(|| nameless_text(engine.store())) {
                 let _ = io.err(&format!("evenkeel: waiting to join the queue: {why}"));
             }
             next_line = after(now.mono, Duration::from_secs(line_s()));
