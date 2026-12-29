@@ -497,14 +497,16 @@ fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
         let _ = std::fs::remove_file(s.0.join("t.end"));
         let mut cmd = s.command();
         cmd.args(["run", "--label", "t", "--"]).args(argv(word, n));
-        let child = cmd.current_dir(&s.0).stdin(Stdio::null()).spawn();
+        let mut child = cmd.current_dir(&s.0).stdin(Stdio::null()).spawn().unwrap();
+        // Its own hold: under load the one of the run before can still be there.
         let mut hold = None;
         until("the hold", || {
-            hold = s.hold_of("t");
+            let mut holds = s.holds_of("t").into_iter();
+            hold = holds.find(|(name, _)| u32::try_from(name.pid.get()) == Ok(child.id()));
             hold.is_some()
         });
         std::fs::write(s.0.join("t.end"), "").unwrap();
-        assert!(child.unwrap().wait().unwrap().success());
+        assert!(child.wait().unwrap().success());
         let hold = hold.unwrap().1;
         (hold.light, hold.typical_s)
     };
