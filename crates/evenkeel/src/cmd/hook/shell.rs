@@ -19,6 +19,7 @@ pub fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
     let mut scan = Scan {
         s: line.as_bytes(),
         i: 0,
+        deep: 0,
         found: Vec::new(),
         bodies: Vec::new(),
     };
@@ -29,11 +30,16 @@ pub fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
 struct Scan<'a> {
     s: &'a [u8],
     i: usize,
+    /// In how many parentheses the command here stands.
+    deep: usize,
     found: Vec<Vec<Word>>,
     /// The here-documents whose text starts after this line: the line that ends each, and whether
     /// the tabs before it do not count.
     bodies: Vec<(String, bool)>,
 }
+
+/// The most parentheses a command may stand in: each takes its part of the stack.
+const DEEPEST: usize = 64;
 
 /// The words before which a command still has to come.
 const BEFORE_A_COMMAND: [&[u8]; 10] = [
@@ -49,9 +55,10 @@ impl Scan<'_> {
     /// Reads commands to the end of the line, or a `nested` list to its closing parenthesis.
     fn list(&mut self, nested: bool) -> Option<()> {
         // Whose text would the next line be?
-        if nested && !self.bodies.is_empty() {
+        if nested && (!self.bodies.is_empty() || self.deep == DEEPEST) {
             return None;
         }
+        self.deep += usize::from(nested);
         let mut words: Vec<Word> = Vec::new();
         while let Some(&c) = self.s.get(self.i) {
             match c {
@@ -81,6 +88,7 @@ impl Scan<'_> {
                 b')' if nested => {
                     self.end(&mut words);
                     self.i += 1;
+                    self.deep -= 1;
                     return self.bodies.is_empty().then_some(());
                 }
                 b'(' | b')' => return None,
@@ -393,6 +401,18 @@ mod tests {
         ] {
             assert_eq!(read(line), None, "{line}");
         }
+    }
+
+    /// A line of deeper parentheses than any person writes is left alone, however long it is. Mutations:
+    /// no bound, and the last line ends the program; no way out of a parenthesis, and many beside each
+    /// other count as deep.
+    #[test]
+    fn how_deep_it_reads() {
+        let deep = |n: usize| format!("a {}b{}", "$(".repeat(n), ")".repeat(n));
+        assert!(commands(&deep(DEEPEST)).is_some());
+        assert_eq!(commands(&deep(DEEPEST + 1)), None);
+        assert_eq!(commands(&deep(200_000)), None);
+        assert!(commands(&"(a); ".repeat(DEEPEST + 1)).is_some());
     }
 
     /// A word is found where it starts, also after other alphabets.

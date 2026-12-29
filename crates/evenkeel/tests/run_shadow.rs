@@ -47,7 +47,7 @@ fn text(b: &[u8]) -> String {
 /// waits out its bound and runs outside the budget; write `would` for every run.
 #[test]
 fn a_run_in_shadow_starts_whatever_the_queue_says() {
-    let s = Scratch::new("shadow");
+    let s = Scratch::new("shadow").memory_rule();
     let (_, lock) = s.publish_hold(b"other");
     let begun = Instant::now();
     let line = [
@@ -97,8 +97,10 @@ fn a_run_in_shadow_starts_whatever_the_queue_says() {
 #[test]
 fn the_mode_is_one_switch_for_every_run() {
     let s = Scratch::new("mode");
-    let mode = || text(&s.said(&["mode"]).stdout);
-    assert_eq!((mode().as_str(), s.state().exists()), ("decide\n", false));
+    let mode = |s: &Scratch| text(&s.said(&["mode"]).stdout);
+    assert_eq!((mode(&s).as_str(), s.state().exists()), ("decide\n", false));
+    let s = s.memory_rule();
+    let mode = || mode(&s);
     let out = s.said(&["mode", "shadow"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(mode(), "shadow\n");
@@ -118,7 +120,7 @@ fn the_mode_is_one_switch_for_every_run() {
 /// the variable on.
 #[test]
 fn a_script_learns_whether_its_command_started() {
-    let s = Scratch::new("started");
+    let s = Scratch::new("started").memory_rule();
     let marker = s.0.join("marker");
     let run = |at: &Path, args: &[&str]| {
         let mut cmd = s.command();
@@ -217,7 +219,7 @@ fn a_run_writes_what_a_model_learns_from() {
 /// has had time to answer, and starts. Mutation: take only the reasons that are about the machine.
 #[test]
 fn a_run_in_shadow_passes_a_waiting_one() {
-    let s = Scratch::new("shadow-behind");
+    let s = Scratch::new("shadow-behind").memory_rule();
     let _held = s.publish_hold(b"other");
     let mut first = s.command();
     first.args(["run", "--mem", HUGE, "--label", "waits", "--", "true"]);

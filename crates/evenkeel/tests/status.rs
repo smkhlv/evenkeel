@@ -136,6 +136,7 @@ fn hold_body(st: &Store, label: &str, json: &str) -> Hold {
 /// start request 20 s old), a degraded record, and the admission section held by this process.
 fn busy<T>(state: &Path, read: impl FnOnce() -> T) -> T {
     let st = ok(Store::open(state));
+    std::fs::write(state.join("config.toml"), "[queue]\nrule = \"memory\"\n").unwrap();
     let sec = st.enter(Duration::from_secs(5)).ok().unwrap();
     let a = r#""need_mib":2048,"footprint_mib":1536,"typical_s":600,"no_cpu_s":1800,"stops":1,
         "victim":true"#;

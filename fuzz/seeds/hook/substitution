@@ -1,0 +1,1 @@
+echo "$(cargo test --list | wc -l) ${A:-b} $((1 + 2))" `date` # why

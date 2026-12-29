@@ -77,15 +77,16 @@ A failed `diff` means that the list is out of date: `python3 -I scripts/licenses
   `PROTOCOL.md` through whole traces and read the state directory by a reader of their own, not through evenkeel.
 - **Documents are tested too.** `tests/repo.rs` checks that links lead somewhere, that every command and option shown
   exists, that every configuration shown is read, and that no file names a folder of somebody's computer.
-- **Fuzzing.** [`fuzz/`](fuzz) has targets for whatever another process, an older version or a person writes. They need a
-  nightly toolchain and `cargo-fuzz`:
+- **Fuzzing.** [`fuzz/`](fuzz) has a target for each parser of what another process, an older version, an agent or a person
+  writes. They need `cargo-fuzz`:
 
   ```sh
-  mkdir -p fuzz/corpus/bodies
-  cargo +nightly fuzz run bodies fuzz/corpus/bodies fuzz/seeds/bodies -- -max_total_time=60
+  mkdir -p fuzz/corpus/hook
+  RUSTC_BOOTSTRAP=1 cargo fuzz run -s none hook fuzz/corpus/hook fuzz/seeds/hook -- -max_total_time=60
   ```
 
-  An input that fails becomes a case of a unit test beside the parser.
+  `RUSTC_BOOTSTRAP=1` spares you a nightly toolchain. `-s none` is for macOS, where the address sanitizer does not link; leave
+  it out on Linux. An input that fails becomes a case of a unit test beside the parser.
 
 ### Never test on your own queue
 

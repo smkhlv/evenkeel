@@ -1,0 +1,1 @@
+if cargo check; then ! npm test; elif true; then :; else x; fi

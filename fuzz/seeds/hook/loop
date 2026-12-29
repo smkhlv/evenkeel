@@ -1,0 +1,1 @@
+for p in a b; do cargo build -p $p || break; done

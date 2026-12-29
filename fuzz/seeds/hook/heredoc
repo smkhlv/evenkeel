@@ -1,0 +1,4 @@
+cat <<EOF && cargo test
+it's $(date)
+EOF
+make

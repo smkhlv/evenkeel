@@ -125,7 +125,7 @@ fn a_request_that_fits_is_admitted() {
 /// the need came from, and the summary gives a learned one.
 #[test]
 fn one_that_does_not_fit_waits_for_the_holder() {
-    let s = Scratch::new("waits");
+    let s = Scratch::new("waits").memory_rule();
     sh(
         &s.0,
         "printf '#!/bin/sh\\ntouch ran\\necho /x/evil/.git\\n' > git && chmod 755 git",
@@ -164,7 +164,7 @@ fn one_that_does_not_fit_waits_for_the_holder() {
 /// `--no-wait` refuses with 75 when the run is not admitted at once, naming the holders.
 #[test]
 fn no_wait_refuses() {
-    let s = Scratch::new("no-wait");
+    let s = Scratch::new("no-wait").memory_rule();
     let holder = s.hold();
     let (code, err) = s.run("--restart=yes --no-wait --mem 999999G -- true");
     let refusal = "evenkeel: not admitted at once (--no-wait); holders:";
@@ -179,7 +179,7 @@ fn no_wait_refuses() {
 /// `--timeout 1s --on-timeout fail` refuses with 75 once the second has passed, leaving no ticket.
 #[test]
 fn a_timeout_refuses() {
-    let s = Scratch::new("timeout");
+    let s = Scratch::new("timeout").memory_rule();
     let holder = s.hold();
     let started = Instant::now();
     let (code, err) = s.run("--restart=yes --timeout 1s --on-timeout fail --mem 999999G -- true");
@@ -194,7 +194,7 @@ fn a_timeout_refuses() {
 /// Mutation: print the summary whenever the run waited.
 #[test]
 fn unbudgeted_run_prints_no_summary() {
-    let s = Scratch::new("unbudgeted");
+    let s = Scratch::new("unbudgeted").memory_rule();
     let holder = s.hold();
     let (code, err) = s.run("--restart=yes --timeout 1s --on-timeout run --mem 999999G -- true");
     assert_eq!(code, 0, "{err}");
@@ -209,7 +209,7 @@ fn unbudgeted_run_prints_no_summary() {
 /// signal, and its file stays in `queue/`.
 #[test]
 fn sigint_while_waiting_withdraws() {
-    let s = Scratch::new("sigint");
+    let s = Scratch::new("sigint").memory_rule();
     let holder = s.hold();
     let line = "--restart=yes --mem 999999G -- true";
     let run = s.start(line, None, Stdio::null(), &[]);

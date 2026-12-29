@@ -1,0 +1,1 @@
+cd core && RUST_LOG=x nice -n 10 cargo test -p 'a b' 2>&1 | tail -5; echo "$?"

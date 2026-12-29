@@ -50,6 +50,15 @@ impl Scratch {
         self.0.join("state")
     }
 
+    /// This directory with the memory rule in its configuration, for a test that runs without test hooks
+    /// too: there [`Scratch::env`] cannot choose the rule.
+    pub fn memory_rule(self) -> Scratch {
+        self.store();
+        let config = self.state().join("config.toml");
+        std::fs::write(config, "[queue]\nrule = \"memory\"\n").unwrap();
+        self
+    }
+
     /// Replaces the machine readings the readings hook gives.
     pub fn readings(&self, text: &str) {
         self.hook("readings", text);
