@@ -10,6 +10,8 @@ pub struct ProcEntry {
     #[cfg(target_os = "macos")]
     pub uid: u32,
     pub start_ns: i64,
+    /// It has exited, and its parent has not collected it yet.
+    pub ended: bool,
     pub name: [u8; 32],
     pub name_len: u8,
 }

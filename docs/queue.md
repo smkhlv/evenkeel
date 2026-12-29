@@ -88,10 +88,12 @@ later. The model tells short from long well, and long from longer badly.
   got past, the bound goes down until they would not.
 - A command of the same form has worked at least 3 times, and most of the last ten were short. The form is the
   command without its values: `cargo test -p one` and `cargo test -p two` share one, `cargo test --workspace` has
-  another. So a hundred quick tests of one crate say nothing of the whole suite.
+  another. So a hundred quick tests of one crate say nothing of `cargo test --workspace`.
 
-Now and then a long one still gets past, and runs beside the two. It has the form of quick ones, such as the tests of
-one crate that take ten times as long as those of the others.
+Now and then a long one still gets past, and runs beside the two. It has the form of quick ones and differs from them
+only in a value or in its folder: the tests of one crate that take ten times as long as those of the others, or
+`npx vitest run src` after many runs of `npx vitest run src/a.test.ts`. Once it has been recorded a time or two, it is
+heavy.
 
 Until there are 300 runs, 50 of them that long, history decides alone, and more strictly. A command is light when
 it has worked at least 5 times with the very same words, and nine of ten of those runs took under 30 seconds and
@@ -135,9 +137,10 @@ These are for people. An agent should ask first: the queue belongs to everybody.
 | `evenkeel start <id>` | Starts a waiting command now, whatever runs |
 | `evenkeel cancel <id>` | Takes a waiting command out; it exits with 75 |
 | `evenkeel quiet <id>` | While this command runs, no other starts: for a measurement |
-| `evenkeel stop <id>` | Ends a running command: it gets a SIGTERM, as from `kill`, and so does what it leaves behind when it ends |
+| `evenkeel stop <id>` | Ends a running command: it gets a SIGTERM, as from `kill`, and so does what it had started and leaves behind |
 
-`evenkeel status` shows the ids.
+`evenkeel status` shows the ids. A daemon that the command had set apart goes on after a `stop`, which says so when it
+keeps the command's hold, and how to find it.
 
 ## When memory runs out
 

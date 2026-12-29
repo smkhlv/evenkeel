@@ -67,6 +67,7 @@ impl ProcTable {
             pid,
             ppid: stat.ppid,
             start_ns,
+            ended: stat.ended,
             name,
             name_len,
         })
@@ -130,6 +131,7 @@ pub fn raise_oom_score_adj(to: i32) -> io::Result<()> {
 /// What the listing and the usage take from one `/proc/<pid>/stat`.
 struct Stat<'a> {
     name: &'a [u8],
+    ended: bool,
     ppid: i32,
     utime: u64,
     stime: u64,
@@ -137,19 +139,22 @@ struct Stat<'a> {
 }
 
 /// Reads one `/proc/<pid>/stat` line: the name between the first `(` and the last `)` (a name may
-/// hold either, and spaces), then the fields after it, which proc(5) numbers from 3: the parent
-/// is field 4, the user and system ticks 14 and 15, the start in ticks after boot 22.
+/// hold either, and spaces), then the fields after it, which proc(5) numbers from 3: the state is
+/// field 3 (`Z` and `X` have ended), the parent 4, the user and system ticks 14 and 15, the start in
+/// ticks after boot 22.
 fn parse_stat(line: &[u8]) -> Option<Stat<'_>> {
     let end = line.iter().rposition(|&b| b == b')')?;
     let head = line.get(..end)?;
     let name = head.get(head.iter().position(|&b| b == b'(')? + 1..)?;
     let mut f = fields(line.get(end + 1..)?);
-    let ppid = parse_num(f.nth(1)?)?;
+    let ended = matches!(f.next()?, b"Z" | b"X");
+    let ppid = parse_num(f.next()?)?;
     let utime = parse_num(f.nth(9)?)?;
     let stime = parse_num(f.next()?)?;
     let start_ticks = parse_num(f.nth(6)?)?;
     Some(Stat {
         name,
+        ended,
         ppid,
         utime,
         stime,

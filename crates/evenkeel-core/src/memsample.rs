@@ -265,16 +265,17 @@ impl Sampler {
         }))
     }
 
-    /// Whether the process that started as `root` is still listed: its pid is, with a start no
-    /// more than 1 s after the root's. A pid that started later was reused by another process.
+    /// Whether the process that started as `root` still runs: its pid is listed, with a start no
+    /// more than 1 s after the root's, and it has not exited. A pid that started later was reused by
+    /// another process.
     pub fn alive(&mut self, root: ProcRoot) -> Result<bool, ListingFailed> {
         Ok(alive_in(self.list()?, &root))
     }
 
-    /// The commands of the run at `pid`, and what they started, in the listing that the last
-    /// [`Sampler::alive`] read ([`started`]).
-    pub fn started(&self, pid: Pid) -> (Vec<ProcRoot>, Vec<ProcRoot>) {
-        started(self.table.entries(), pid, proc::group)
+    /// The command of `run`, a hold's run with that hold's start, and what it had started, in the
+    /// listing that the last [`Sampler::alive`] read ([`started`]).
+    pub fn started(&self, run: ProcRoot) -> (Vec<ProcRoot>, Vec<(ProcRoot, Pid)>) {
+        started(self.table.entries(), run, proc::group)
     }
 
     /// The ancestors of `pid`, its parent first, on one listing of the whole process table; none
@@ -385,11 +386,17 @@ pub(crate) fn name(p: &ProcEntry) -> &[u8] {
     p.name.get(..usize::from(p.name_len)).unwrap_or_default()
 }
 
-fn alive_in(procs: &[ProcEntry], root: &ProcRoot) -> bool {
+/// The entry of the process that started as `root`; one that has exited is listed until its parent
+/// collects it, and its times still count.
+fn listed_in<'a>(procs: &'a [ProcEntry], root: &ProcRoot) -> Option<&'a ProcEntry> {
     let latest = root.start.0.saturating_add(START_SLACK_NS);
     procs
         .iter()
-        .any(|p| p.pid == root.pid.get() && p.start_ns <= latest)
+        .find(|p| p.pid == root.pid.get() && p.start_ns <= latest)
+}
+
+fn alive_in(procs: &[ProcEntry], root: &ProcRoot) -> bool {
+    listed_in(procs, root).is_some_and(|p| !p.ended)
 }
 
 /// Each listed parent's children.
@@ -422,14 +429,15 @@ fn above(procs: &[ProcEntry], pid: Pid) -> Vec<Pid> {
     up
 }
 
-/// The children of `run` in `procs`, and the processes below them, parents first. One that left its
-/// command's process group is not among them, nor what it started: it means to outlive the command, as
-/// a build daemon does.
+/// The command of `run` in `procs`, and the processes below it, parents first, each with its parent.
+/// The command is the child that started after the hold: a shell that ends in `exec evenkeel run`
+/// leaves the run its earlier jobs as children. One that left its command's process group is not
+/// among them, nor what it started: it means to outlive the command, as a build daemon does.
 fn started(
     procs: &[ProcEntry],
-    run: Pid,
+    run: ProcRoot,
     group: impl Fn(i32) -> Option<i32>,
-) -> (Vec<ProcRoot>, Vec<ProcRoot>) {
+) -> (Vec<ProcRoot>, Vec<(ProcRoot, Pid)>) {
     let below = |of: i32| procs.iter().filter(move |p| p.ppid == of && p.pid != of);
     let root = |p: &ProcEntry| {
         let pid = Pid::new(p.pid.into())?;
@@ -438,7 +446,8 @@ fn started(
             start: WallNs(p.start_ns),
         })
     };
-    let commands: Vec<&ProcEntry> = below(run.get()).collect();
+    let commands = below(run.pid.get()).filter(|p| p.start_ns >= run.start.0);
+    let commands: Vec<&ProcEntry> = commands.collect();
     let mut rest: Vec<&ProcEntry> = Vec::new();
     for command in &commands {
         let of = group(command.pid);
@@ -457,8 +466,10 @@ fn started(
             (parent, at) = (next.pid, at + 1);
         }
     }
-    let roots = |of: Vec<&ProcEntry>| of.into_iter().filter_map(root).collect();
-    (roots(commands), roots(rest))
+    let rest = rest.into_iter();
+    let rest = rest.filter_map(|p| Some((root(p)?, Pid::new(p.ppid.into())?)));
+    let commands = commands.into_iter().filter_map(root);
+    (commands.collect(), rest.collect())
 }
 
 /// `root` and every process below it, sorted.
@@ -487,7 +498,7 @@ fn tree_in(
     root: &ProcRoot,
     read: impl FnMut(i32) -> Option<ProcUsage>,
 ) -> Listed {
-    if !alive_in(procs, root) {
+    if listed_in(procs, root).is_none() {
         return (Reading::Exited, Members::default());
     }
     let pids = descendants(root.pid.get(), &children(procs));
@@ -537,7 +548,7 @@ fn footprints_in(
 ) -> Vec<Option<Mib>> {
     let children = children(procs);
     let sum = |root: &ProcRoot| {
-        if root.pid.get() < 2 || !alive_in(procs, root) {
+        if root.pid.get() < 2 || listed_in(procs, root).is_none() {
             return None;
         }
         let mut pids = descendants(root.pid.get(), &children);
@@ -907,6 +918,7 @@ mod tests {
             #[cfg(target_os = "macos")]
             uid: 0,
             start_ns,
+            ended: false,
             name: n,
             name_len: u8::try_from(name.len()).unwrap(),
         }
@@ -941,8 +953,10 @@ mod tests {
     }
 
     // What the command 3 of the run 2 started is what lies below it, parents first whatever their
-    // pids, but for the daemon 7, which has a group of its own, and what that one started; another run's
-    // is not among it, and parents that go round end the walk. Mutations: take every group; sort by pid.
+    // pids, but for the daemon 7, which has a group of its own, and what that one started. Neither
+    // another run's is among it nor the job 20 that a shell had started before it became the run; and
+    // parents that go round end the walk. Mutations: take every group; sort by pid; take every child
+    // of the run for its command.
     #[test]
     fn what_a_command_started() {
         let table = [
@@ -956,20 +970,23 @@ mod tests {
             (12, 1),
             (13, 12),
         ];
-        let procs: Vec<_> = table.map(|(pid, ppid)| entry(pid, ppid, 0, b"x")).into();
+        // The run of pid 2 took its hold at 10; 20 and what is below it started before that.
+        let mut procs: Vec<_> = table.map(|(pid, ppid)| entry(pid, ppid, 10, b"x")).into();
+        procs.extend([entry(20, 2, 9, b"x"), entry(21, 20, 11, b"x")]);
         let group = |pid| Some(if pid == 7 || pid == 8 { 7 } else { 2 });
-        let pids = |of: Vec<ProcRoot>| of.iter().map(|r| r.pid.get()).collect::<Vec<_>>();
         let of = |run, procs: &[ProcEntry]| {
-            let (commands, rest) = started(procs, Pid::new(run).unwrap(), group);
-            (pids(commands), pids(rest))
+            let (commands, rest) = started(procs, root(run, 10), group);
+            let commands: Vec<_> = commands.iter().map(|r| r.pid.get()).collect();
+            let rest = rest.iter().map(|(r, parent)| (r.pid.get(), parent.get()));
+            (commands, rest.collect::<Vec<_>>())
         };
-        assert_eq!(of(2, &procs), (vec![3], vec![9, 5, 4]));
+        assert_eq!(of(2, &procs), (vec![3], vec![(9, 3), (5, 9), (4, 5)]));
         assert_eq!(of(12, &procs), (vec![13], vec![]));
         assert_eq!(of(4, &procs), (vec![], vec![]));
         let round: Vec<_> = [(3, 2), (4, 5), (5, 4), (4, 3)]
-            .map(|(pid, ppid)| entry(pid, ppid, 0, b"x"))
+            .map(|(pid, ppid)| entry(pid, ppid, 10, b"x"))
             .into();
-        assert_eq!(of(2, &round), (vec![3], vec![4, 5]));
+        assert_eq!(of(2, &round), (vec![3], vec![(4, 3), (5, 4)]));
     }
 
     // A process that exited after the listing cannot be read: it is skipped, and the rest still
@@ -1058,8 +1075,9 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    // A pid listed with a start more than 1 s after the root's was reused. Mutation: drop the
-    // slack, and the second row is false; drop the start test, and the third is true.
+    // A pid listed with a start more than 1 s after the root's was reused, and one that has exited
+    // is listed until its parent collects it. Mutation: drop the slack, and the second row is false;
+    // drop the start test, and the third is true; count the exited one, and the last is.
     #[test]
     fn alive_needs_the_start_time() {
         let procs = [entry(10, 1, 5 * S, b"sh")];
@@ -1067,6 +1085,8 @@ mod tests {
         assert!(alive_in(&procs, &root(10, 5 * S - S / 2)));
         assert!(!alive_in(&procs, &root(10, 3 * S)));
         assert!(!alive_in(&procs, &root(11, 5 * S)));
+        let ended = procs.map(|p| ProcEntry { ended: true, ..p });
+        assert!(!alive_in(&ended, &root(10, 5 * S)));
     }
 
     // A live root none of whose processes can be read (root's, on macOS) is no reading this
@@ -1640,6 +1660,7 @@ mod tests {
             #[cfg(target_os = "macos")]
             uid: 501,
             start_ns: 0,
+            ended: false,
             name: [0; 32],
             name_len: 0,
         };

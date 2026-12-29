@@ -229,6 +229,12 @@ pub fn nameless_text(store: &Store) -> Option<String> {
     })
 }
 
+/// The file of `hold` in the state directory `dir`, as one word for a shell and safe to print.
+pub fn hold_file(dir: &Path, hold: &HoldName) -> String {
+    let file = dir.join("holds").join(hold.format().unwrap_or_default());
+    escaped(quoted(file.as_os_str().as_bytes()))
+}
+
 /// `path` as one word for a shell. No backslash: the terminal's escaping would double it.
 pub fn quoted(path: &[u8]) -> String {
     let path = String::from_utf8_lossy(path).replace('\'', r#"'"'"'"#);

@@ -2494,10 +2494,13 @@ hold memory, ports or files when the command comes back, although its footprint 
 > here somebody names the run. It reads the process table just before the signal: the process at the hold's
 > `pid` (2 or above) must have started no later than its `start_ns` plus 1 s. It then sends `SIGTERM`
 > to that `pid`, which the run relays to its command, or to the command's process group when it has
-> one of its own; it refuses when the table cannot be read. Once the command has ended, within 2 s, what
-> was below it in that table, in its process group, and has not ended 200 ms later gets a `SIGTERM` too, parents
-> first: a shell dies of the signal, and the build it had started would go on. Such a stop is no round: the
-> command is ended by `SIGTERM`, not by the run's own `SIGKILL`, and is not restarted.
+> one of its own; it refuses when the table cannot be read. A shell dies of the signal, and the build it had
+> started would go on. So for 2 s after the command's end, `stop` sends `SIGTERM` too, once, to each process that
+> was below the command in that table and in its process group, when the process that started it has ended and it is
+> still there 200 ms later. The command is the run's child that started no earlier than the hold's `start_ns`: others
+> are jobs of a shell that ended in `exec evenkeel run`. It says when the command has not ended after 2 s, and when the
+> hold is still live after the run has ended. Such a stop is no round: the command is ended by `SIGTERM`, not by
+> the run's own `SIGKILL`, and is not restarted.
 
 **Container work** is a run whose command is a container command (section 5.4) or whose process
 tree holds a container client. A stop would kill the client and leave its container running, so it

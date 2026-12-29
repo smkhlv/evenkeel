@@ -9,13 +9,14 @@ use std::sync::OnceLock;
 use crate::host_darwin::{Plain, invalid, sysctl, timebase};
 use crate::proc::{ProcEntry, ProcUsage};
 
-/// The part of `struct kinfo_proc` (sys/sysctl.h) a listing reads: `kp_proc`'s start time, pid and
-/// name, and `kp_eproc`'s effective uid and parent. The rest is padding.
+/// The part of `struct kinfo_proc` (sys/sysctl.h) a listing reads: `kp_proc`'s start time, state,
+/// pid and name, and `kp_eproc`'s effective uid and parent. The rest is padding.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct KinfoProc {
     p_starttime: libc::timeval,
-    _a: [u8; 24],
+    _a: [u8; 20],
+    p_stat: u8,
     p_pid: i32,
     _b: [u8; 199],
     p_comm: [u8; 17],
@@ -27,6 +28,7 @@ struct KinfoProc {
 }
 const _: () = assert!(size_of::<KinfoProc>() == 648);
 const _: () = assert!(offset_of!(KinfoProc, p_pid) == 40 && offset_of!(KinfoProc, p_comm) == 243);
+const _: () = assert!(offset_of!(KinfoProc, p_stat) == 36);
 const _: () = assert!(offset_of!(KinfoProc, cr_uid) == 420 && offset_of!(KinfoProc, e_ppid) == 560);
 
 const KINFO_ZERO: KinfoProc = KinfoProc {
@@ -34,7 +36,8 @@ const KINFO_ZERO: KinfoProc = KinfoProc {
         tv_sec: 0,
         tv_usec: 0,
     },
-    _a: [0; 24],
+    _a: [0; 20],
+    p_stat: 0,
     p_pid: 0,
     _b: [0; 199],
     p_comm: [0; 17],
@@ -169,6 +172,7 @@ fn walked(pid: i32) -> io::Result<Option<ProcEntry>> {
         ppid,
         raw.pbi_uid,
         start,
+        raw.pbi_status == libc::SZOMB,
         &raw.pbi_comm,
     )))
 }
@@ -190,12 +194,20 @@ fn child_pids(pid: i32, buf: &mut Vec<i32>) -> io::Result<&[i32]> {
 
 fn entry(p: &KinfoProc) -> ProcEntry {
     let start = (p.p_starttime.tv_sec, i64::from(p.p_starttime.tv_usec));
-    proc_entry(p.p_pid, p.e_ppid, p.cr_uid, start, &p.p_comm)
+    let ended = u32::from(p.p_stat) == libc::SZOMB;
+    proc_entry(p.p_pid, p.e_ppid, p.cr_uid, start, ended, &p.p_comm)
 }
 
 /// An entry named by `comm` up to its first NUL, started at `(seconds, microseconds)`; a start
 /// past `i64` nanoseconds saturates.
-fn proc_entry(pid: i32, ppid: i32, uid: u32, (sec, usec): (i64, i64), comm: &[u8]) -> ProcEntry {
+fn proc_entry(
+    pid: i32,
+    ppid: i32,
+    uid: u32,
+    (sec, usec): (i64, i64),
+    ended: bool,
+    comm: &[u8],
+) -> ProcEntry {
     let mut name = [0; 32];
     let mut name_len = 0;
     for (to, &b) in name.iter_mut().zip(cut(comm)) {
@@ -210,6 +222,7 @@ fn proc_entry(pid: i32, ppid: i32, uid: u32, (sec, usec): (i64, i64), comm: &[u8
         ppid,
         uid,
         start_ns,
+        ended,
         name,
         name_len,
     }
@@ -693,7 +706,8 @@ mod tests {
 
     /// A sleep that never reaps its exited child: the walk gives the rows the whole table gives,
     /// the exited child's among them, whose CPU time still counts; and a tree larger than asked for
-    /// is an error. Mutations: read BSD info without zombies (argument 0), and the child is missing;
+    /// is an error. The child alone is listed as ended. Mutations: read BSD info without zombies
+    /// (argument 0), and the child is missing; take every process for one that lives;
     /// drop the size check, and the walk of 2 under a limit of 1 succeeds.
     #[test]
     fn the_walk_gives_the_tables_rows_an_unreaped_child_included() {
@@ -702,7 +716,11 @@ mod tests {
             .spawn()
             .expect("spawn shell");
         let root = pid(&child);
-        let row = |e: &ProcEntry| (e.pid, e.ppid, e.uid, e.start_ns, e.name, e.name_len);
+        let row = |e: &ProcEntry| {
+            (
+                e.pid, e.ppid, e.ended, e.uid, e.start_ns, e.name, e.name_len,
+            )
+        };
         let mut table = ProcTable::new();
         let mut got = (Vec::new(), Vec::new());
         for _ in 0..200 {
@@ -726,6 +744,9 @@ mod tests {
         child.wait().expect("wait");
         assert_eq!(got.1.len(), 2, "sleep and its exited child: {:?}", got.1);
         assert_eq!(got.0, got.1);
+        let ended = got.1.iter().map(|r| (r.0 == root, r.2));
+        let ended: std::collections::HashSet<_> = ended.collect();
+        assert_eq!(ended, [(true, false), (false, true)].into());
         assert!(
             over.is_err(),
             "a limit of 1 gave {} rows",

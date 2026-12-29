@@ -171,42 +171,139 @@ fn a_run_that_nobody_marked_can_be_stopped_by_name() {
     assert_eq!(ends, [(143, 0)]);
 }
 
+/// A shell's line that writes the pid of its shell to the file that `$0` names, and runs on while the
+/// file `on` exists: a test that fails leaves nothing running, since its folder goes.
+const ON: &str = "echo $$ > $0; while test -e on; do sleep 0.02; done";
+
+impl Scratch {
+    /// Starts `cmd` in this directory, waits for the hold of `label`, runs `ready`, and returns what
+    /// `evenkeel stop` says of that hold, with the run.
+    fn stopped(
+        &self,
+        mut cmd: Command,
+        label: &str,
+        ready: impl FnOnce(),
+    ) -> (String, support::Run) {
+        std::fs::write(self.path("on"), "").unwrap();
+        let child = cmd.current_dir(&self.0).spawn().unwrap();
+        let run = support::Run {
+            child: std::cell::RefCell::new(child),
+            err: self.path("err"),
+            release: self.path("release"),
+        };
+        ready();
+        let hold = self.hold_of(label).unwrap();
+        let id = evenkeel_core::store::side::hold_id(&hold.0).unwrap();
+        let out = self
+            .command()
+            .args(["stop", &id.format()])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        (String::from_utf8(out.stdout).unwrap(), run)
+    }
+
+    /// `evenkeel run --label LABEL -- /bin/bash -c SCRIPT`.
+    fn scripted(&self, label: &str, script: &str) -> Command {
+        let mut cmd = self.command();
+        cmd.args(["run", "--label", label, "--", "/bin/bash", "-c", script]);
+        cmd
+    }
+}
+
 /// A script that is stopped by name dies, and what it had started, which nothing told, ends with it: the
-/// build it waits for and what that runs. What left the script's group to outlive it goes on. The
-/// command prints whom it told. Mutations: leave the rest alone; end what left the group too.
+/// build it waits for and what that runs. What left the script's group to outlive it goes on, and so
+/// does what had lost its parent before; the command prints whom it told, and that something goes
+/// on. Mutations: leave the rest alone; end what left the group too; keep quiet about the others.
 #[test]
 fn what_a_stopped_script_had_started_ends_too() {
     let s = Scratch::new("signals-rest");
-    let mut cmd = s.command();
-    cmd.args(["run", "--label", "script", "--", "/bin/bash", "-c"]);
-    // Each one ends with the file `on` too, so that a test that fails leaves nothing running. With `-m` a
-    // background job has a group of its own.
-    let on = "echo $$ > $0; while test -e on; do sleep 0.02; done";
+    // With `-m` a background job has a group of its own.
     let script = format!(
-        "touch on; set -m; sh -c '{on}' apart & set +m; \
-         sh -c 'sh -c \"$1\" deep & {on}' build '{on}'; touch next"
+        "set -m; sh -c '{ON}' apart & set +m; (sh -c '{ON}' orphan &); \
+         sh -c 'sh -c \"$1\" deep & {ON}' build '{ON}'; touch next"
     );
-    cmd.arg(script).current_dir(&s.0);
-    let run = support::Run {
-        child: std::cell::RefCell::new(cmd.spawn().unwrap()),
-        err: s.path("err"),
-        release: s.path("release"),
-    };
-    let [apart, build, deep] = ["apart", "build", "deep"].map(|f| pid_in(&s.path(f)));
-    let hold = s.hold_of("script").unwrap();
-    let id = evenkeel_core::store::side::hold_id(&hold.0).unwrap();
-    let out = s.command().args(["stop", &id.format()]).output().unwrap();
-    let said = String::from_utf8(out.stdout).unwrap();
+    let pids = std::cell::Cell::new([0; 4]);
+    let (said, run) = s.stopped(s.scripted("script", &script), "script", || {
+        pids.set(["apart", "orphan", "build", "deep"].map(|f| pid_in(&s.path(f))));
+    });
+    let [apart, orphan, build, deep] = pids.get();
     assert_eq!(run.exited(support::BOUND), Some(143));
     until("the end of what it had started", || {
         !alive(build) && !alive(deep)
     });
-    assert!(alive(apart), "{said}");
-    let told = format!("\nevenkeel: and to what it left behind: pid {build}, ");
+    assert!(alive(apart) && alive(orphan), "{said}");
+    let told = format!("\nevenkeel: and to what it left behind: pid {build}, {deep}\n");
     assert!(said.contains(&told), "{said}");
+    let file = said.split_once("goes on; `lsof '").unwrap().1;
+    let file = Path::new(file.split_once("'` names it\n").unwrap().0);
+    assert!(file.starts_with(s.state().join("holds")) && file.exists());
     std::fs::remove_file(s.path("on")).unwrap();
-    until("the end of the one apart", || !alive(apart));
+    until("the end of the others", || !alive(apart) && !alive(orphan));
     assert!(!s.path("next").exists());
+}
+
+/// A shell that ends in `exec evenkeel run` leaves its earlier jobs to the run as children. They are not
+/// the command's: a stop tells none of them, waits for none, and says nothing of them. Mutation:
+/// take every child of the run for its command, and the server that a job had started is told.
+#[test]
+fn a_stop_leaves_the_callers_own_jobs_alone() {
+    let s = Scratch::new("signals-jobs");
+    // The job ends once the script has: only then what it had started has no parent left.
+    let job = format!(
+        "sh -c '{ON}' server & until test -s build; do sleep 0.02; done; \
+         while kill -0 $(cat build); do sleep 0.02; done 2> /dev/null"
+    );
+    let run = s.scripted("script", &format!("sh -c '{ON}' build; touch next"));
+    let mut cmd = Command::new("/bin/bash");
+    cmd.env_clear().envs(s.env());
+    cmd.args(["-c", "sh -c \"$0\" & exec \"$@\"", &job]);
+    cmd.arg(run.get_program()).args(run.get_args());
+    let pids = std::cell::Cell::new([0; 2]);
+    let (said, run) = s.stopped(cmd, "script", || {
+        pids.set(["server", "build"].map(|f| pid_in(&s.path(f))));
+    });
+    let [server, build] = pids.get();
+    assert_eq!(run.exited(support::BOUND), Some(143));
+    let told = format!("\nevenkeel: and to what it left behind: pid {build}\n");
+    assert!(said.ends_with(&told), "{said}");
+    assert!(alive(server));
+    std::fs::remove_file(s.path("on")).unwrap();
+    until("the server's end", || !alive(server));
+}
+
+/// A run inside a script that is stopped passes the signal on to its own command, so that one is not
+/// told a second time, which can cut its clean-up short. Mutation: tell all that is left at once.
+#[test]
+fn a_stop_tells_a_nested_runs_command_once() {
+    let s = Scratch::new("signals-nested");
+    let inner = "echo $PPID > inner; trap 'sleep 0.5; exit 0' TERM; while :; do sleep 0.02; done";
+    let script = format!("{BIN} run --label inner -- /bin/bash -c \"$0\"; touch next");
+    let mut cmd = s.scripted("outer", &script);
+    cmd.arg(inner);
+    let pid = std::cell::Cell::new(0);
+    let (said, run) = s.stopped(cmd, "outer", || pid.set(pid_in(&s.path("inner"))));
+    assert_eq!(run.exited(support::BOUND), Some(143));
+    let told = format!(
+        "\nevenkeel: and to what it left behind: pid {}\n",
+        pid.get()
+    );
+    assert!(said.ends_with(&told), "{said}");
+}
+
+/// A command that does not end at the signal keeps its place, and the stop says so rather than look
+/// done. Mutation: say nothing.
+#[test]
+fn a_stop_says_when_the_command_goes_on() {
+    let s = Scratch::new("signals-deaf");
+    let script = format!("trap '' TERM; sh -c '{ON}' deaf");
+    let (said, run) = s.stopped(s.scripted("deaf", &script), "deaf", || {
+        pid_in(&s.path("deaf"));
+    });
+    let want = "\nevenkeel: its command has not ended yet; it may be cleaning up\n";
+    assert!(said.ends_with(want), "{said}");
+    std::fs::remove_file(s.path("on")).unwrap();
+    assert_eq!(run.exited(support::BOUND), Some(0));
 }
 
 /// Whether `pid` is stopped.

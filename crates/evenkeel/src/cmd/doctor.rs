@@ -33,7 +33,8 @@ use crate::cmd::setup::{self, Installed, PLUGIN, PluginState};
 use crate::cmd::status::{degraded_since, unread};
 use crate::exit::{ExitStatus, Io};
 use crate::support::{
-    RealClock, ignored_text, nameless_text, quoted, refusal, section_holder_text, since, stuck_text,
+    RealClock, hold_file, ignored_text, nameless_text, quoted, refusal, section_holder_text, since,
+    stuck_text,
 };
 use crate::text::{count, duration_text, escaped, label_text, plural};
 
@@ -313,14 +314,13 @@ fn findings(f: &mut Findings) -> ExitStatus {
     }
     for h in snap.holds.iter().filter(|h| h.owner_exited == Some(true)) {
         // A designed state, not a problem: the command keeps its inherited grant.
-        let file = h.name.format().unwrap_or_default();
-        let file = paths.state_dir.join("holds").join(file);
+        let file = hold_file(&paths.state_dir, &h.name);
         f.line(format!(
             "note: {}: its evenkeel, pid {}, has exited, and a process that its command left behind \
              keeps the hold, which frees when that process ends; `lsof {}` names it",
             label_text(h.label.as_bytes()),
             h.pid.get(),
-            escaped(quoted(file.as_os_str().as_bytes()))
+            file
         ));
     }
     if exists {

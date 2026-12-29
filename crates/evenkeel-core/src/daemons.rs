@@ -277,6 +277,7 @@ mod tests {
             ppid,
             uid: user,
             start_ns: 0,
+            ended: false,
             name,
             name_len: u8::try_from(program.len()).unwrap(),
         }

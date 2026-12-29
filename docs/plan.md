@@ -1,7 +1,7 @@
 # evenkeel: the plan
 
-**Status, 2026-12-29: stages 1 to 3 are written and tested. Recording has not begun, so evenkeel decides nothing yet.
-[What is left](#4-what-is-left) needs days of records, and a word from the owner.**
+**Status, 2026-12-29: stages 1 to 3 are written, tested and installed on the owner's Mac, where evenkeel is told only to
+record. Nothing goes through it yet. [What is left](#4-what-is-left) needs days of records, and a word from the owner.**
 
 evenkeel decides when heavy commands (builds, test runs) may start on one Mac shared by several coding agents. It measures
 every run, learns from it, and says why a run was slow. It is a fork of
@@ -80,6 +80,34 @@ On the owner's Mac (M1 Pro, 10 cores, 16 GB), 2026-12-29, unless another date is
 - [x] The model: linear first, trees and a neural network compared with it once a week ([how](queue.md#how-it-learns)).
 - [x] `evenkeel estimate`, `runs`, `free`, and the MCP server over them.
 - [x] A plugin for Claude Code with three skills; a paragraph, the server and the same skills for other agents.
+
+### How it was tried
+
+- **Tests**: 823 with the pause points that only tests have, 673 without them, none failed. The test of a rule was seen
+  to fail on code that breaks the rule.
+- **Random input** for everything that is read from a file, a command line or an agent: 17 million tries in two rounds,
+  nothing found.
+- **An agent told to break it**, for 30 minutes, and then twice for 10 on the fixes alone. It found 14 faults that would
+  have mattered. The worst: a script without a `#!` line did not start, runs inside runs could wait for each other for
+  good, `make -j` lost its job pipe, the hook passed an alias over, a long suite passed for light, and `stop` could end a
+  program that the command had not started. All are fixed, each with a test.
+- **Two sessions of Claude Code** with the plugin, in a profile made for that.
+
+Not tried: a working day of real builds through the queue, real memory pressure, `evenkeel setup --apply` in the owner's
+own profile, Linux.
+
+### Known gaps
+
+- `evenkeel stop` cannot end a command whose `evenkeel run` was killed. It points to `evenkeel doctor`, which says how to
+  find it.
+- Some launchers hide the command from its label: `env -i …` is `env`, `npx -p typescript tsc` is `npx`. The name of a
+  test is part of it: `cargo test parse` and `cargo test print` have two. In 4,555 recorded `cargo test` that was
+  written three times.
+- A long command that differs from short ones only in a value or in its folder can pass for light, until it has been
+  recorded once or twice. Telling folders apart would keep 10 of 25 such runs out of 3,215 back, and a quarter of the
+  short ones.
+- Nothing warns of a disk that is almost full. On the day this was written build folders filled it once, and no command
+  could start.
 
 ### What came out differently
 

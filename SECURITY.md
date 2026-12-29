@@ -83,7 +83,7 @@ have a program of their own started. It is yours alone to write, like `~/.claude
 
 | Where | What it holds |
 |---|---|
-| `log/runs.jsonl` | For each run its label, times, exit status, memory, CPU time and the machine's load; the words of its command and its worktree as hashes |
+| `log/runs.jsonl` | For each run its label, times, exit status, memory, CPU time and the machine's load; the words of its command, its form and its worktree as hashes |
 | `log/words.key` | The key of those hashes. Without it nobody can try likely words against them; with both files one can |
 | `log/model.json` | What the model learned from the log: numbers, keyed by those hashes |
 | `queue/`, `holds/` and other small files | The label, process id and need of what waits and runs, while it does |
