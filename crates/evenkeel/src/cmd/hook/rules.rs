@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-/// The patterns of the settings' `Bash(…)` rules under `deny` and `ask`; `None` when a settings
-/// file is there and cannot be read, and then every command stays as it is.
+/// The patterns of the settings' `Bash(…)` rules under `deny` and `ask`; `None` when settings are
+/// there that cannot be read here, and then every command stays as it is.
 #[derive(Debug)]
 pub struct Rules(Option<Vec<String>>);
 
@@ -36,13 +36,14 @@ impl Rules {
         for name in ["settings.json", "settings.local.json"] {
             files.extend(project.iter().map(|d| d.join(name)));
         }
+        // A device manager's settings are a property list, which is not read here.
         let managed = Path::new("/Library/Managed Preferences");
         let own = var("USER").map(|u| managed.join(u));
         let mut managed = std::iter::once(managed.to_owned()).chain(own);
-        if managed.any(|d| speaks_of_bash(&d.join("com.anthropic.claudecode.plist"))) {
-            return Rules(None);
+        match managed.any(|d| there(&d.join("com.anthropic.claudecode.plist"))) {
+            true => Rules(None),
+            false => Rules::read(&files),
         }
-        Rules::read(&files)
     }
 
     pub fn read(files: &[PathBuf]) -> Rules {
@@ -76,13 +77,9 @@ impl Rules {
     }
 }
 
-/// Whether a device manager's settings may have a rule for a shell command. They are a binary property
-/// list, which is not decoded here; it holds such a text as it is.
-fn speaks_of_bash(file: &Path) -> bool {
-    match std::fs::read(file) {
-        Ok(b) => b.windows(4).any(|w| w == b"Bash"),
-        Err(e) => e.kind() != NotFound,
-    }
+/// Whether there is a file, also one that nobody here may look at.
+fn there(file: &Path) -> bool {
+    !matches!(file.symlink_metadata(), Err(e) if e.kind() == NotFound)
 }
 
 /// The start of a command that `rule` names, `*` in it any text; `None` for another tool's rule.
@@ -152,14 +149,7 @@ mod tests {
         assert!(!rules("{}").speak_of("cargo test"));
         // What cannot be read may hold any rule.
         assert!(rules("{").speak_of("cargo test"));
-        for (text, want) in [
-            ("bplist00_\x10\x10Bash(cargo test)", true),
-            ("bplist00", false),
-        ] {
-            std::fs::write(&file, text).unwrap();
-            assert_eq!(speaks_of_bash(&file), want, "{text}");
-        }
-        assert!(!speaks_of_bash(&dir.join("none")) && speaks_of_bash(&dir));
+        assert!(there(&file) && !there(&dir.join("none")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
