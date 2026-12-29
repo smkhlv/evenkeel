@@ -1,6 +1,6 @@
 //! The three values that were configuration and are constants now (PROTOCOL.md section 22), and
-//! one wait that a test would sit through. In a build with test hooks the readings `CalmS`,
-//! `PostKillS`, `TrimWindowS` and `LineS` replace them; these functions are the only readers of those
+//! waits that a test would sit through. In a build with test hooks the readings `CalmS`,
+//! `PostKillS`, `TrimWindowS`, `LineS`, `StuckS` and `PressureWaitS` replace them; these functions are the only readers of those
 //! readings, so every caller of a tunable gets the same value without passing it.
 
 use std::ops::RangeInclusive;
@@ -15,6 +15,11 @@ const POST_KILL_S: u64 = 15;
 const TRIM_WINDOW_S: u64 = 60;
 /// The seconds between two of a waiting run's lines.
 const LINE_S: u64 = 30;
+/// The seconds the admission section may stay held before a run gives the queue up. A client is in it
+/// for milliseconds, so one that stays was stopped there and would keep the machine waiting for good.
+const STUCK_S: u64 = 120;
+/// The most seconds critical memory pressure keeps a run that starts outside the queue.
+const PRESSURE_WAIT_S: u64 = 600;
 
 pub fn calm_s() -> u64 {
     tuned("CalmS", CALM_S, 0..=u64::MAX)
@@ -30,6 +35,14 @@ pub fn trim_window_s() -> u64 {
 
 pub fn line_s() -> u64 {
     tuned("LineS", LINE_S, 1..=u64::MAX)
+}
+
+pub fn stuck_s() -> u64 {
+    tuned("StuckS", STUCK_S, 1..=u64::MAX)
+}
+
+pub fn pressure_wait_s() -> u64 {
+    tuned("PressureWaitS", PRESSURE_WAIT_S, 0..=u64::MAX)
 }
 
 /// The reading `name` when it is set and inside `valid`, as the configuration accepted it, else
@@ -48,6 +61,7 @@ mod tests {
     fn the_defaults_are_the_constants() {
         let all = [calm_s(), post_kill_s(), trim_window_s(), line_s()];
         assert_eq!(all, [10, 15, 60, 30]);
+        assert_eq!([stuck_s(), pressure_wait_s()], [120, 600]);
     }
 
     /// In a build with test hooks, the readings file sets each tunable, and a value the

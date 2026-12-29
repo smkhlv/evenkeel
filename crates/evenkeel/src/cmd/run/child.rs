@@ -7,6 +7,7 @@ use std::os::fd::BorrowedFd;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use evenkeel_core::spec::MonoNs;
 use evenkeel_sys::event::{Event, EventLoop};
 use evenkeel_sys::spawn::{Child, Exit, Group, Search, SpawnError, SpawnSpec};
 
@@ -38,6 +39,8 @@ pub struct Launch<'a> {
     pub events: EventLoop,
     /// The file of `EVENKEEL_STARTED`, made just before the command starts.
     pub started: Option<PathBuf>,
+    /// When the run began, from which `--timeout` counts.
+    pub began: MonoNs,
 }
 
 /// The variable with the file by which a script that runs its command through evenkeel learns

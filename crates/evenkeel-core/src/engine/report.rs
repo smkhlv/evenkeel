@@ -659,7 +659,7 @@ fn starts(st: &Store) -> Result<Vec<StartRequest>, StateError> {
 
 /// Whether a client is inside the section now, by one probe of `admit.lock` that never creates
 /// it, and what its body records, tolerating one that is missing or malformed.
-fn section_info(st: &Store) -> Result<SectionInfo, StateError> {
+pub(crate) fn section_info(st: &Store) -> Result<SectionInfo, StateError> {
     let path = st.path().join(Entry::AdmitLock.row().name);
     let held = match st.open_entry(Entry::AdmitLock, OsStr::new(""), OpenHow::READ) {
         Ok(o) => !try_lock(o.file.as_fd()).map_err(|e| Op::Flock.at(&path, e))?,

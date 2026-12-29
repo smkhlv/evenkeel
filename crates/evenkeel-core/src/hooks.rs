@@ -55,6 +55,8 @@ hooks! {
     /// The memory rule replaces two slots where the configuration names no rule: the base's own
     /// tests are about it.
     pub fn memory_rule() -> bool = imp::hooks().memory_rule;
+    /// The program that replaces the system's for a notification.
+    pub fn notifier() -> Option<PathBuf> = imp::hooks().notifier.clone();
     /// Panics when `site` is the one the environment names.
     pub fn panic_at(site: &'static str) = imp::hooks().panic_at(site);
 }
@@ -70,13 +72,15 @@ hooks! {
 /// - `<dir>/readings`: while it exists, its "Name value" lines replace the machine readings of
 ///   those names, re-read as the offset file is. Besides the readings' Go field names, `CalmS`,
 ///   `PostKillS` and `TrimWindowS` carry what the suite once set in a configuration file, `LineS`
-///   the period of a waiting run's lines, `TailFloorS` and `TailDefaultS` the reservation window's
+///   the period of a waiting run's lines, `StuckS` how long the section may stay held,
+///   `PressureWaitS` how long critical pressure keeps a run outside the queue, `TailFloorS` and `TailDefaultS` the reservation window's
 ///   floor and default, and `FailListing` makes the next N listings fail.
 /// - `EVENKEEL_TESTHOOK_HEADROOM_MIB`: a decimal number of MiB that replaces the kernel's headroom.
 /// - `EVENKEEL_TESTHOOK_DOCKER_SOCKET`: the one Docker socket a run under a state directory
 ///   override may read.
 /// - `EVENKEEL_TESTHOOK_GETENT`, `EVENKEEL_TESTHOOK_PASSWD_MISS`: the getent substitutes.
 /// - `EVENKEEL_TESTHOOK_MEMORY_RULE`: set, the memory rule is the configuration's default.
+/// - `EVENKEEL_TESTHOOK_NOTIFIER`: the program that shows a notification.
 /// - `EVENKEEL_TESTHOOK_PANIC`: the site at which `panic_at` panics.
 #[cfg(feature = "testhooks")]
 mod imp {
@@ -114,6 +118,7 @@ mod imp {
         pub(super) docker_socket: Option<PathBuf>,
         pub(super) getent: Option<GetentHook>,
         pub(super) memory_rule: bool,
+        pub(super) notifier: Option<PathBuf>,
         panic: Option<OsString>,
         offset_file: FileCache<i64>,
         readings_file: FileCache<HashMap<Vec<u8>, i64>>,
@@ -136,6 +141,7 @@ mod imp {
                     passwd_miss,
                 }),
                 memory_rule: var("EVENKEEL_TESTHOOK_MEMORY_RULE").is_some(),
+                notifier: var("EVENKEEL_TESTHOOK_NOTIFIER").map(PathBuf::from),
                 panic: var("EVENKEEL_TESTHOOK_PANIC"),
                 offset_file: FileCache(Mutex::new(None)),
                 readings_file: FileCache(Mutex::new(None)),
@@ -374,6 +380,7 @@ mod tests {
             assert_eq!(super::reading("SwapFreeMiB"), None);
             assert_eq!(super::docker_socket(), None);
             assert_eq!(super::getent(), None);
+            assert_eq!(super::notifier(), None);
         }
     }
 
@@ -397,6 +404,7 @@ mod tests {
                 "EVENKEEL_TESTHOOK_DOCKER_SOCKET",
                 "/tmp/docker.sock".as_ref(),
             ),
+            ("EVENKEEL_TESTHOOK_NOTIFIER", "/tmp/notifier".as_ref()),
             ("EVENKEEL_TESTHOOK_PANIC", "sampler".as_ref()),
         ];
         let status = exit(&mut start_helper(&vars));

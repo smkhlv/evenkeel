@@ -67,6 +67,7 @@ Every shared file, field, environment variable and transition of format 8, and w
 | `quiet/` | directory of marks | [7.18](#718-marks), [12.1](#121-steps) |
 | `nostop/` | directory of marks | [7.18](#718-marks), [23.5](#235-stop-rounds) |
 | `degraded` | file | [7.9](#79-degraded), [14](#14-errors-fail-open-and-degraded-mode) |
+| `lock` of the spare folder (outside `$S`) | file | [14.1](#141-what-still-holds-a-command-back) |
 | `log/` | directory of the run log | [7.10](#710-log-run-log), [20](#20-run-log) |
 | `telemetry/` (optional, not part of the format) | directory of the local record | [4.4](#44-layout), [23.6](#236-observe-mode-and-the-sample-log) |
 | `config.toml` (under the override only) | file | [5.3](#53-configuration-file) |
@@ -1475,7 +1476,7 @@ victim, whatever `--restart` says, and `--strict` and `--no-wait` do not refuse 
 
 An unknown format (section 15.2) is deliberately **not** a state error.
 
-**Fail-open** runs the command at once, outside the budget, and:
+**Fail-open** runs the command outside the queue and the budget, once section 14.1 lets it start, and:
 
 - prints a diagnostic to stderr immediately, always;
 - publishes a hold with `"need_mib": 0` when the directory is usable and its format understood, so
@@ -1494,7 +1495,8 @@ A state error found at release (section 12.3) is not a fail-open: the command ha
 its reservation. It is reported and nothing is written; the rules above do not apply to it.
 
 A run whose wait timed out and that runs anyway (the CLI's `--on-timeout run`) withdraws its ticket
-(section 13.2) and runs outside the budget. It is not a state error: it publishes the same
+(section 13.2) and runs outside the budget at once, without section 14.1: whoever set the timeout chose
+that. It is not a state error: it publishes the same
 unbudgeted hold, exports `EVENKEEL_UNBUDGETED=<reason>` and records the reason in its run-log
 line's `fail_open`, but it writes no `degraded` record. The same `FORMAT` rule applies.
 
@@ -1502,6 +1504,32 @@ line's `fail_open`, but it writes no `degraded` record. The same `FORMAT` rule a
 
 `status` reports degraded mode and exits 3 until `evenkeel doctor --clear` removes the record. It
 also exits 3 while a state error makes runs fail open (section 19).
+
+### 14.1 What still holds a command back
+
+Everything starting at once is what a queue is there to prevent, so a client that cannot use the queue
+gives the protection up one step at a time. A run that fails open does this before it starts its command:
+
+1. a run known to be light (section 12.6) and one in shadow (section 13.5) start at once;
+2. any other takes the **spare lock**: `flock(LOCK_EX)` on `lock` in the **spare folder**, which is the
+   state directory's path with `.spare` at the end. While another run holds it the run waits, saying so as
+   a waiting run does, so that heavy commands go one at a time. It keeps the lock until its command has
+   ended and does not pass it to its command: a run that is killed lets the next one start, although its
+   command may go on;
+3. when the spare lock cannot be used either (its folder cannot be made or read, is another user's, or
+   others may write to it), the run waits while the kernel's memory pressure level is critical (section
+   12.6), at most 10 min, and then starts.
+
+`--timeout`, `--no-wait` and a signal end these waits as they end the queue's. An existing `lock` is opened
+for reading only, so that a client that may not write there can still take it.
+
+A client MUST treat the admission section as a state error once it has been held for 120 s whenever the
+client tried to enter it: a client is in it for milliseconds, so one that stays was stopped inside it.
+
+> **Implementation note.** The spare folder also has `starts.jsonl`, a line for each start outside the queue
+> (its time, label and reason), begun afresh past 1 MiB, and `row`, one byte for each such start since the
+> queue last let a run in, which removes it. `doctor` shows the count. The third in a row shows a
+> notification of the system on macOS, but none under `EVENKEEL_STATE_DIR`.
 
 ## 15. Formats and an unimplemented format
 
@@ -2162,6 +2190,8 @@ memory frees up. Had a red round come, it would list a run that arrived after 12
 | head admission retry | backoff from 0.25 s up to 0.5 s |
 | section entry retry | `LOCK_NB`, backoff from 10 ms up to 250 ms |
 | reconciliation | at most once per 30 s machine-wide; temporary files older than 30 s |
+| section held for good | 120 s of tries, then a state error (section 14.1) |
+| critical pressure without a lock | keeps a run at most 10 min (section 14.1) |
 | hold removal after exit | section entry within 2 s, else left to reconciliation |
 | waiting line (CLI) | when the wait begins, then every 30 s |
 | run-log rotation | at 10 MiB, one generation |

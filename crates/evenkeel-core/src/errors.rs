@@ -64,6 +64,12 @@ pub enum StateError {
     Machine {
         detail: String,
     },
+    /// The admission section stayed held for so many seconds, by the process `pid` when its lock
+    /// file names one.
+    Stuck {
+        held_s: u64,
+        pid: Option<i64>,
+    },
     /// The state directory could not be opened for this reason.
     Unopened(Box<StateError>),
     /// A hold could not be rewritten in place for this reason.
@@ -177,6 +183,12 @@ impl StateError {
                 shown(path)
             ),
             Machine { detail } => format!("machine: {detail}"),
+            Stuck { held_s, pid } => {
+                let by = pid.map_or_else(String::new, |p| {
+                    format!(" by pid {p}, which may be stopped")
+                });
+                format!("the admission section has been held for {held_s} s{by}")
+            }
             Unopened(e) | Rewrite(e) => e.text(),
         }
     }

@@ -71,6 +71,15 @@ impl Engine {
         &self.paths
     }
 
+    /// The state error of an admission section that has stayed held for `held_s` seconds, naming the
+    /// process its lock file does.
+    pub fn stuck(&self, held_s: u64) -> StateError {
+        let holder = report::section_info(&self.store).ok();
+        let holder = holder.and_then(|s| s.recorded).map(|a| a.pid);
+        let pid = holder.filter(|&pid| pid != 0);
+        StateError::Stuck { held_s, pid }
+    }
+
     /// The configuration, read afresh as every attempt reads it, with this machine's settings
     /// (PROTOCOL.md section 7.15): its reserve, and its mode over the configuration's, which is
     /// kept in `configured`. Every reader of the mode and the reserve reads them here. An invalid

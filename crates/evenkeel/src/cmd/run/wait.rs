@@ -10,7 +10,7 @@ use evenkeel_core::engine::errors::Refusal;
 use evenkeel_core::engine::grant::Grant;
 use evenkeel_core::engine::report::{Snapshot, WaitReason};
 use evenkeel_core::engine::ticket::{Step, Ticket, Waiting};
-use evenkeel_core::engine::tunables::line_s;
+use evenkeel_core::engine::tunables::{line_s, stuck_s};
 use evenkeel_core::memsample::Sampler;
 use evenkeel_core::spec::{MonoNs, Request};
 use evenkeel_core::wire::names::TicketName;
@@ -59,7 +59,8 @@ pub trait Around {
 /// `--no-wait`, and the signals `events` watches ending it; `around` is told of each step. A
 /// ticket that leaves the wait without a grant is withdrawn first. `--no-wait` makes one attempt
 /// once its ticket is published, within 1 s. In shadow it asks as any run does, tells `around` the
-/// answer and starts whatever it was, with no line.
+/// answer and starts whatever it was, with no line. A section that stays held for as long as only a
+/// stopped client holds it (`tunables::stuck_s`) is a state error: the run gives the queue up.
 pub fn wait<'e>(
     engine: &'e Engine,
     (req, end): (&Request, Option<MonoNs>),
@@ -82,6 +83,9 @@ pub fn wait<'e>(
             return Waited::Interrupted(sig);
         }
         let now = RealClock.now();
+        if let Some(stuck) = stuck(engine, start, now.mono) {
+            return Waited::Refused(stuck);
+        }
         let left = enqueued_by.map(|by| gap(by, now.mono));
         let bound = left.map_or(ENQUEUE_SLICE, |l| l.min(ENQUEUE_SLICE));
         match engine.enqueue(req, &mut || RealClock.now(), bound) {
@@ -104,6 +108,7 @@ pub fn wait<'e>(
     let waiting = RealClock.now().mono;
     let (mut line, mut next_line) = (WaitingLine::new(io), waiting);
     let mut asked = !opts.shadow;
+    let mut busy_since = None;
     loop {
         let now = RealClock.now().mono;
         let left = end.map(|end| gap(end, now));
@@ -121,6 +126,14 @@ pub fn wait<'e>(
             (Err(r), _) => return leave(ticket, Waited::Refused(r)),
         };
         let now = RealClock.now().mono;
+        busy_since = busy_since.filter(|_| w.reason == WaitReason::SectionBusy);
+        let since = busy_since.unwrap_or(now);
+        if w.reason == WaitReason::SectionBusy {
+            busy_since = Some(since);
+        }
+        if let Some(stuck) = stuck(engine, since, now) {
+            return leave(ticket, Waited::Refused(stuck));
+        }
         if !asked && (!passing(w.reason) || gap(now, waiting) >= SHADOW_ASKS) {
             around.would(w.reason.text());
             ticket.start_now();
@@ -141,6 +154,13 @@ pub fn wait<'e>(
             return leave(ticket, Waited::Interrupted(sig));
         }
     }
+}
+
+/// The state error of a section that has kept this run out from `since` to `now`, once that is longer
+/// than any client is in it.
+fn stuck(engine: &Engine, since: MonoNs, now: MonoNs) -> Option<Refusal> {
+    let held_s = gap(now, since).as_secs();
+    (held_s >= stuck_s()).then(|| Refusal::Strict(engine.stuck(held_s)))
 }
 
 /// Whether `why` says only that the queue has not decided yet: another client holds the section,
@@ -196,6 +216,6 @@ pub fn after(t: MonoNs, d: Duration) -> MonoNs {
 }
 
 /// The time from `earlier` to `later`, never below 0.
-fn gap(later: MonoNs, earlier: MonoNs) -> Duration {
+pub fn gap(later: MonoNs, earlier: MonoNs) -> Duration {
     Duration::from_nanos(later.0.saturating_sub(earlier.0))
 }

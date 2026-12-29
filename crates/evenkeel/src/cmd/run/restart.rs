@@ -24,7 +24,7 @@ use super::tick::Shared;
 use super::wait::{self, Around, Waited, after};
 use crate::cli::{OnTimeout, RunOpts};
 use crate::exit::{ExitStatus, Io};
-use crate::support::{self, RealClock, command_text};
+use crate::support::{self, command_text};
 
 /// What a run stopped at the floor asks of the agent.
 const FLOOR_ASK: &str = "; the whole machine ran out of memory (swap nearly full); free memory \
@@ -47,7 +47,7 @@ pub fn queued(
     let on = engine.config().is_ok_and(|c| c.telemetry);
     let mut rec = Record::new(engine.store(), &asked.request.label, on);
     rec.command(&asked.request, &opts.argv, opts.queued);
-    let end = opts.timeout.map(|t| after(RealClock.now().mono, t));
+    let end = opts.timeout.map(|t| after(launch.began, t));
     let (mut req, mut source) = (asked.request.clone(), source_name(asked.source));
     let (mut reasons, mut floor, mut least) = (Vec::new(), false, Mib(0));
     let cmd = command_text(&opts.argv);

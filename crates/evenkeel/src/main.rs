@@ -6,6 +6,7 @@ compile_error!("evenkeel does not support this system: it runs on macOS and Linu
 mod cli;
 mod cmd;
 mod exit;
+mod notify;
 mod support;
 mod text;
 

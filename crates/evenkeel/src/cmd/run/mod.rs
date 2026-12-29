@@ -5,6 +5,7 @@ pub mod child;
 pub mod context;
 pub mod failopen;
 pub mod label;
+pub mod ladder;
 pub mod line;
 pub mod nested;
 pub mod peak;
@@ -30,6 +31,7 @@ use evenkeel_core::engine::nested::{Nested, NestedMiss, decide_nested};
 use evenkeel_core::errors::StateError;
 use evenkeel_core::hooks;
 use evenkeel_core::memsample::{Reading, Sampler};
+use evenkeel_core::spare::Spare;
 use evenkeel_core::spec::{Pid, ProcRoot, Request, WallNs};
 use evenkeel_core::store::Store;
 use evenkeel_core::telemetry::{Event, Fields};
@@ -63,6 +65,7 @@ const SHADOW_BOUND: Duration = Duration::from_secs(3);
 /// outside the budget.
 pub fn run(opts: &RunOpts, io: &mut Io) -> ExitStatus {
     let mut at3 = shield_inherited_hold();
+    let began = RealClock.now().mono;
     let (marker, env): (Vec<_>, Vec<_>) = std::env::vars_os().partition(|(k, _)| k == STARTED);
     let started = marker.into_iter().map(|(_, v)| v.into()).next_back();
     let paths = config::paths().ok();
@@ -85,6 +88,7 @@ pub fn run(opts: &RunOpts, io: &mut Io) -> ExitStatus {
         stoppable: asked.stoppable,
         events,
         started,
+        began,
     };
     let req = &asked.request;
     let Nested::Own { miss } = nested else {
@@ -143,14 +147,53 @@ pub(super) fn failed(
     env: &[(OsString, OsString)],
 ) -> ExitStatus {
     if !opts.strict {
+        let mut rec = rec;
+        let may = ladder::climb(io, &mut launch.events, opts, req, launch.began, &e);
+        let lock = match may {
+            Ok(lock) => lock,
+            Err(stop) => return kept(io, stop, (engine, rec)),
+        };
+        ladder::count(req, &e);
         let why = Outside::Failed(e);
-        return failopen::run_outside(io, launch, why, (engine, rec), req, env);
+        let status = failopen::run_outside(io, launch, why, (engine, rec.take()), req, env);
+        drop(lock);
+        return status;
     }
     let r = match e {
         Open::State(e) => Refusal::Strict(e),
         Open::OtherFormat(n) => Refusal::OtherFormat(n),
     };
     support::refusal(io, "run", &r, engine)
+}
+
+/// The end of a run that a broken queue still kept from starting: what stopped its wait.
+fn kept(
+    io: &mut Io,
+    stop: ladder::Stop,
+    (engine, rec): (Option<&Engine>, Option<&mut Record<'_>>),
+) -> ExitStatus {
+    let fields = Fields::default();
+    let (event, fields, status) = match stop {
+        ladder::Stop::Output(status) => return status,
+        ladder::Stop::Signal(sig) => {
+            if sig == signals::SIGINT {
+                let _ = io.err("evenkeel: interrupted while waiting");
+            }
+            let fields = fields.with("signal", record::signal_name(sig));
+            (Event::Interrupted, fields, ExitStatus::ChildSignal(sig))
+        }
+        ladder::Stop::Refused(r) => {
+            let (event, fields) = match r {
+                Refusal::Timeout(..) => (Event::Timeout, fields.with("on_timeout", "fail")),
+                _ => (Event::Refused, fields.with("reason", "no_wait")),
+            };
+            (event, fields, support::refusal(io, "run", &r, engine))
+        }
+    };
+    if let Some(r) = rec {
+        r.wait_end(event, fields);
+    }
+    status
 }
 
 /// Runs the command inside the grant of `engine`, its hold at 3, with the tick of the run
@@ -166,6 +209,7 @@ pub(super) fn run_granted(
     (opts, asked): (&RunOpts, &Asked),
     (rec, stops): (&mut Record<'_>, usize),
 ) -> Ended {
+    Spare::beside(&engine.paths().state_dir).queue_works();
     let env = child_env(Some(&grant.name), None, rec.on(), inherited);
     let emit = &mut |e, f: Fields| rec.emit(e, &f);
     let attempt = Attempt {

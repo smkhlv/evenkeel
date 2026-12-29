@@ -15,6 +15,7 @@ use evenkeel_core::engine::errors::Refusal;
 use evenkeel_core::engine::report::Snapshot;
 use evenkeel_core::errors::{Op, StateError};
 use evenkeel_core::memsample::{self, Reading, Sampler};
+use evenkeel_core::spare::Spare;
 use evenkeel_core::spec::{FORMAT, Mib, Pid, ProcRoot, format_mib};
 use evenkeel_core::store::degraded::DegradedRecord;
 use evenkeel_core::store::format::FormatState;
@@ -197,6 +198,14 @@ fn findings(f: &mut Findings) -> ExitStatus {
     ));
     if missing(&paths.state_dir) {
         f.line("no state directory yet (nothing has run)");
+    }
+    let (row, starts) = Spare::beside(&paths.state_dir).row();
+    if row > 0 {
+        let runs = plural(usize::try_from(row).unwrap_or(0), "run", "runs");
+        f.line(format!(
+            "outside the queue: the last {row} {runs}, each named in {}",
+            escaped(starts.as_os_str().as_bytes())
+        ));
     }
     let refused_fs = filesystem(&paths.state_dir).err();
     match &refused_fs {

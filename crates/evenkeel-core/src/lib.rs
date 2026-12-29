@@ -13,6 +13,7 @@ pub mod hooks;
 pub mod memsample;
 pub mod needs;
 pub mod runstats;
+pub mod spare;
 pub mod spec;
 pub mod state;
 pub mod store;
