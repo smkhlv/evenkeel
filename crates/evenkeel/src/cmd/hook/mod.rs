@@ -1,8 +1,10 @@
-//! `evenkeel hook`: a coding agent's hook hands over the shell command it is about to run, and gets it back
-//! with `evenkeel run --` before each heavy program in it, so that the agent need not know of the queue.
-//! It decides nothing about permission: the agent's own rules judge the command as it then is. A
+//! `evenkeel hook`: a coding agent's hook hands over the shell command it is about to run, and gets it
+//! back with `evenkeel run --` before each heavy program in it, so that the agent need not know of the
+//! queue. It decides nothing about permission: the agent's own rules judge the command as it then is,
+//! and one that a rule to refuse or to ask speaks of is left as it was, so that the rule still finds it. A
 //! command it does not understand, and everything that goes wrong here, leaves the command alone.
 
+mod rules;
 mod shapes;
 mod shell;
 
@@ -17,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::exit::{ExitStatus, Io};
 use crate::support::said;
+use rules::Rules;
 use shapes::{Own, heavy};
 use shell::Word;
 
@@ -29,68 +32,122 @@ const MOST_MS: u64 = 600_000;
 const OFF: &str = "EVENKEEL_HOOK=off";
 
 pub fn run(line: Option<&str>, io: &mut Io) -> ExitStatus {
-    let own = config::paths().map(|p| Own::read(&p)).unwrap_or_default();
-    let names = Names {
+    let mut input = Vec::new();
+    if line.is_none() {
+        let read = std::io::stdin()
+            .lock()
+            .take(MAX_INPUT)
+            .read_to_end(&mut input);
+        if read.is_err() {
+            return ExitStatus::Ok;
+        }
+    }
+    let input: Value = serde_json::from_slice(&input).unwrap_or_default();
+    let project = || {
+        let set = std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+        let told = || Some(PathBuf::from(input.get("cwd")?.as_str()?));
+        set.or_else(told).or_else(|| std::env::current_dir().ok())
+    };
+    let hook = Hook {
+        own: config::paths().map(|p| Own::read(&p)).unwrap_or_default(),
         path: std::env::var_os("PATH").map_or(Vec::new(), |p| std::env::split_paths(&p).collect()),
         me: std::env::current_exe().unwrap_or_default(),
+        rules: &|| Rules::of(project().as_deref()),
     };
     if let Some(line) = line {
-        return said(io, rewrite(line, &own, &names).as_deref().unwrap_or(line));
+        return said(io, hook.rewrite(line).as_deref().unwrap_or(line));
     }
-    let mut input = Vec::new();
-    let read = std::io::stdin()
-        .lock()
-        .take(MAX_INPUT)
-        .read_to_end(&mut input);
     let most = std::env::var("BASH_MAX_TIMEOUT_MS").ok();
     let most = most.and_then(|ms| ms.parse().ok()).unwrap_or(MOST_MS);
-    match read.ok().and_then(|_| answer(&input, &own, &names, most)) {
+    match hook.answer(&input, most) {
         Some(answer) => said(io, &answer.to_string()),
         None => ExitStatus::Ok,
     }
 }
 
-/// What to tell the agent about `input`, which its hook read before a tool's use; `None` says
-/// nothing, and the command runs as it is. The changed input is the whole of it, since it replaces the
-/// agent's, with room for the wait in the time limit of a command that the agent waits for.
-fn answer(input: &[u8], own: &Own, names: &Names, most_ms: u64) -> Option<Value> {
-    let input: Value = serde_json::from_slice(input).ok()?;
-    if input.get("tool_name")?.as_str()? != "Bash" {
-        return None;
-    }
-    let mut tool = input.get("tool_input")?.as_object()?.clone();
-    let line = rewrite(tool.get("command")?.as_str()?, own, names)?;
-    tool.insert("command".into(), line.into());
-    let waits = tool.get("run_in_background") != Some(&Value::Bool(true));
-    if waits && tool.get("timeout").and_then(Value::as_u64) < Some(most_ms) {
-        tool.insert("timeout".into(), most_ms.into());
-    }
-    Some(json!({
-        "hookSpecificOutput": { "hookEventName": "PreToolUse", "updatedInput": tool }
-    }))
-}
-
-/// Where programs are found, and where this one is.
-struct Names {
+/// What the answer to one command rests on.
+struct Hook<'a> {
+    own: Own,
+    /// Where programs are found, and where this one is.
     path: Vec<PathBuf>,
     me: PathBuf,
+    /// The agent's rules, read when a command is heavy.
+    rules: &'a dyn Fn() -> Rules,
 }
 
-impl Names {
+/// Whether `file` is a program.
+fn runs(file: &Path) -> bool {
+    let meta = file.metadata();
+    meta.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+impl Hook<'_> {
+    /// What to tell the agent about `input`, which its hook read before a tool's use; `None` says
+    /// nothing, and the command runs as it is. The changed input is the whole of it, since it
+    /// replaces the agent's, with room for the wait in the time limit of a command that the agent
+    /// waits for.
+    fn answer(&self, input: &Value, most_ms: u64) -> Option<Value> {
+        if input.get("tool_name")?.as_str()? != "Bash" {
+            return None;
+        }
+        let mut tool = input.get("tool_input")?.as_object()?.clone();
+        let line = self.rewrite(tool.get("command")?.as_str()?)?;
+        tool.insert("command".into(), line.into());
+        let waits = tool.get("run_in_background") != Some(&Value::Bool(true));
+        if waits && tool.get("timeout").and_then(Value::as_u64) < Some(most_ms) {
+            tool.insert("timeout".into(), most_ms.into());
+        }
+        Some(json!({
+            "hookSpecificOutput": { "hookEventName": "PreToolUse", "updatedInput": tool }
+        }))
+    }
+
+    /// `line` with `evenkeel run --` before each of its heavy programs; `None` when it has none, or
+    /// a rule speaks of one.
+    fn rewrite(&self, line: &str) -> Option<String> {
+        let commands = shell::commands(line)?;
+        let heavy = commands
+            .iter()
+            .filter_map(|c| Some((c, self.place(line, c)?)));
+        let heavy: Vec<(&Vec<Word>, Place)> = heavy.collect();
+        let me = self.evenkeel(line).filter(|_| !heavy.is_empty())?;
+        let rules = (self.rules)();
+        // A rule may be written for the command with its launchers, or without them.
+        let spoken_of = |words: &[Word]| {
+            let plain: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+            let as_it_is = words.first().and_then(|w| line.get(w.at..));
+            as_it_is.is_none_or(|t| rules.speak_of(t)) || rules.speak_of(&plain.join(" "))
+        };
+        let ruled = |(words, place): &(&Vec<Word>, Place)| {
+            (0..=place.program).any(|from| words.get(from..).is_none_or(spoken_of))
+        };
+        if heavy.iter().any(ruled) {
+            return None;
+        }
+        let mut at: Vec<usize> = heavy.iter().map(|(_, place)| place.at).collect();
+        at.sort_unstable();
+        let mut out = line.to_owned();
+        for at in at.into_iter().rev() {
+            out.insert_str(at, &format!("{me} run -- "));
+        }
+        Some(out)
+    }
+
     /// Whether `program` can be started: named by its path, or found on `PATH`. One that is not
     /// is a function or an alias of the shell, which only the shell can run.
     fn starts(&self, program: &str) -> bool {
-        let runs = |p: PathBuf| {
-            let m = p.metadata();
-            m.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        };
-        program.contains('/') || self.path.iter().any(|dir| runs(dir.join(program)))
+        let mut fixed = self.path.iter().filter(|d| d.is_absolute());
+        program.contains('/') || fixed.any(|d| runs(&d.join(program)))
     }
 
-    /// How `line` can call evenkeel: by its name when `PATH` finds it and the line leaves `PATH` alone,
-    /// else by its path; `None` when that would need quoting.
+    /// How `line` can call this very program: by its name when that is what `PATH` leads to and the
+    /// line leaves `PATH` alone, else by its path; `None` when that would need quoting. A relative
+    /// directory on `PATH` leads to another file in each project.
     fn evenkeel(&self, line: &str) -> Option<String> {
-        if self.starts("evenkeel") && !line.contains("PATH=") {
+        let fixed = self.path.iter().take_while(|d| d.is_absolute());
+        let found = fixed.map(|d| d.join("evenkeel")).find(|p| runs(p));
+        let this = |p: PathBuf| p.canonicalize().ok() == self.me.canonicalize().ok();
+        if found.is_some_and(this) && !line.contains("PATH=") {
             return Some("evenkeel".into());
         }
         let plain = |b: &u8| b.is_ascii_alphanumeric() || b"/._-+".contains(b);
@@ -98,20 +155,58 @@ impl Names {
         let plain = me.starts_with(b"/") && me.iter().all(plain);
         plain.then(|| String::from_utf8_lossy(me).into_owned())
     }
+
+    /// Where `evenkeel run --` goes in the command of `words`, when it is a heavy one: before its
+    /// program, past assignments and launchers, but before a `timeout`, which is to time the command and not
+    /// its wait.
+    fn place(&self, line: &str, words: &[Word]) -> Option<Place> {
+        let mut rest = words;
+        let mut before = None;
+        loop {
+            while let Some((w, after)) = rest.split_first().filter(|(w, _)| assigns(line, w)) {
+                if w.text == OFF {
+                    return None;
+                }
+                rest = after;
+            }
+            let (program, after) = rest.split_first()?;
+            let name = Path::new(&program.text)
+                .file_name()
+                .and_then(OsStr::to_str)?;
+            let (values, others): (&[&str], bool) = match name {
+                "timeout" | "gtimeout" => (&["-k", "-s"], true),
+                _ => match LAUNCHERS.iter().find(|l| l.0 == name) {
+                    Some(&(_, values, others)) => (values, others),
+                    None => break,
+                },
+            };
+            rest = after;
+            while let Some((w, after)) = rest.split_first().filter(|(w, _)| w.text.starts_with('-'))
+            {
+                let value = values.contains(&w.text.as_str());
+                if !value && !others {
+                    return None;
+                }
+                rest = after.get(usize::from(value)..)?;
+            }
+            if name.ends_with("timeout") {
+                before = before.or(Some(program.at));
+                rest = rest.get(1..)?; // how long
+            }
+        }
+        let program = rest.first()?;
+        let queued = heavy(rest, &self.own) && self.starts(&program.text);
+        queued.then_some(Place {
+            at: before.unwrap_or(program.at),
+            program: words.len() - rest.len(),
+        })
+    }
 }
 
-/// `line` with `evenkeel run --` before each of its heavy programs; `None` when it has none.
-fn rewrite(line: &str, own: &Own, names: &Names) -> Option<String> {
-    let commands = shell::commands(line)?;
-    let place = |c: &Vec<Word>| place(line, c, own, names);
-    let mut at: Vec<usize> = commands.iter().filter_map(place).collect();
-    at.sort_unstable();
-    let me = names.evenkeel(line).filter(|_| !at.is_empty())?;
-    let mut out = line.to_owned();
-    for at in at.into_iter().rev() {
-        out.insert_str(at, &format!("{me} run -- "));
-    }
-    Some(out)
+/// Where the words go in a command, and which of its words is the heavy program.
+struct Place {
+    at: usize,
+    program: usize,
 }
 
 /// Programs that run the command after them: the options that take the next word as their
@@ -132,48 +227,6 @@ const LAUNCHERS: [(&str, &[&str], bool); 12] = [
     ("nocorrect", &[], false),
 ];
 
-/// Where `evenkeel run --` goes in the command of `words`, when it is a heavy one: before its
-/// program, past assignments and launchers, but before a `timeout`, which is to time the command and not
-/// its wait.
-fn place(line: &str, words: &[Word], own: &Own, names: &Names) -> Option<usize> {
-    let mut rest = words;
-    let mut before = None;
-    loop {
-        while let Some((w, after)) = rest.split_first().filter(|(w, _)| assigns(line, w)) {
-            if w.text == OFF {
-                return None;
-            }
-            rest = after;
-        }
-        let (program, after) = rest.split_first()?;
-        let name = Path::new(&program.text)
-            .file_name()
-            .and_then(OsStr::to_str)?;
-        let (values, others): (&[&str], bool) = match name {
-            "timeout" | "gtimeout" => (&["-k", "-s"], true),
-            _ => match LAUNCHERS.iter().find(|l| l.0 == name) {
-                Some(&(_, values, others)) => (values, others),
-                None => break,
-            },
-        };
-        rest = after;
-        while let Some((w, after)) = rest.split_first().filter(|(w, _)| w.text.starts_with('-')) {
-            let value = values.contains(&w.text.as_str());
-            if !value && !others {
-                return None;
-            }
-            rest = after.get(usize::from(value)..)?;
-        }
-        if name.ends_with("timeout") {
-            before = before.or(Some(program.at));
-            rest = rest.get(1..)?; // how long
-        }
-    }
-    let program = rest.first()?;
-    let queued = heavy(rest, own) && names.starts(&program.text);
-    queued.then_some(before.unwrap_or(program.at))
-}
-
 /// Whether `w` assigns a variable: its name and the `=` stand in `line` unquoted.
 fn assigns(line: &str, w: &Word) -> bool {
     let raw = line.get(w.at..).unwrap_or_default().as_bytes();
@@ -188,11 +241,11 @@ fn assigns(line: &str, w: &Word) -> bool {
 mod tests {
     use super::*;
 
-    /// A machine where `/bin` has sh, and `/x` evenkeel and the named tools.
+    /// A directory with evenkeel and the named tools.
     struct Tools(PathBuf);
 
     impl Tools {
-        fn new(tag: &str) -> (Tools, Names) {
+        fn new(tag: &str) -> (Tools, Hook<'static>) {
             let dir =
                 std::env::temp_dir().join(format!("evenkeel-hook-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -203,11 +256,13 @@ mod tests {
                 std::fs::set_permissions(dir.join(name), run).unwrap();
             }
             std::fs::write(dir.join("ninja"), "").unwrap();
-            let names = Names {
+            let hook = Hook {
+                own: Own::default(),
                 path: vec![dir.clone()],
-                me: "/opt/evenkeel".into(),
+                me: dir.join("evenkeel"),
+                rules: &|| Rules::read(&[]),
             };
-            (Tools(dir), names)
+            (Tools(dir), hook)
         }
     }
 
@@ -223,7 +278,9 @@ mod tests {
     /// what a launcher does stay as they are. Mutation: insert at the command's first word.
     #[test]
     fn where_the_words_go() {
-        let (_tools, names) = Tools::new("place");
+        let (tools, hook) = Tools::new("place");
+        let path = tools.0.join("evenkeel");
+        let by_path = |line: &str| line.replace('@', &format!("{} run --", path.display()));
         for (line, want) in [
             ("cargo test", "@ cargo test"),
             (
@@ -254,12 +311,11 @@ mod tests {
             ),
             (
                 "export PATH=/y:$PATH; cargo test",
-                "export PATH=/y:$PATH; /opt/@ cargo test",
+                "export PATH=/y:$PATH; # cargo test",
             ),
         ] {
-            let want = want.replace('@', "evenkeel run --");
-            let got = rewrite(line, &Own::default(), &names);
-            assert_eq!(got, Some(want), "{line}");
+            let want = by_path(&want.replace('@', "evenkeel run --").replace('#', "@"));
+            assert_eq!(hook.rewrite(line), Some(want), "{line}");
         }
         for line in [
             "ls",
@@ -275,7 +331,42 @@ mod tests {
             "ninja all",
             "cat > f <<EOF\ncargo test\nEOF",
         ] {
-            assert_eq!(rewrite(line, &Own::default(), &names), None, "{line}");
+            assert_eq!(hook.rewrite(line), None, "{line}");
+        }
+    }
+
+    /// Another evenkeel first on `PATH`, or a relative directory there, which a project could fill, and
+    /// the line names this one by its path; a rule to refuse or to ask that speaks of the command, with its
+    /// launchers or without, leaves the line alone. Mutations: call whatever `PATH` finds; look at the
+    /// program alone.
+    #[test]
+    fn whom_the_line_calls_and_who_refuses() {
+        let (tools, mut hook) = Tools::new("calls");
+        let by_path = format!("{} run -- cargo test", tools.0.join("evenkeel").display());
+        assert_eq!(
+            hook.rewrite("cargo test").as_deref(),
+            Some("evenkeel run -- cargo test")
+        );
+        hook.path.insert(0, "node_modules/.bin".into());
+        assert_eq!(hook.rewrite("cargo test"), Some(by_path.clone()));
+        let (other, _) = Tools::new("other");
+        hook.path[0] = other.0.clone();
+        assert_eq!(hook.rewrite("cargo test"), Some(by_path));
+
+        for (rule, line, left) in [
+            ("Bash(cargo test *)", "cd a && nice cargo test -p x", true),
+            ("Bash(nice *)", "nice cargo test", true),
+            ("Bash(cargo test *)", "\"cargo\"  test", true),
+            ("Bash(cargo publish *)", "cargo test", false),
+        ] {
+            let rules = || Rules::only(rule);
+            let hook = Hook {
+                own: Own::default(),
+                path: hook.path.clone(),
+                me: hook.me.clone(),
+                rules: &rules,
+            };
+            assert_eq!(hook.rewrite(line).is_none(), left, "{line}");
         }
     }
 
@@ -285,10 +376,9 @@ mod tests {
     /// Mutations: answer with the command alone; allow it.
     #[test]
     fn what_the_agent_hears() {
-        let (_tools, names) = Tools::new("answer");
+        let (_tools, hook) = Tools::new("answer");
         let ask = |tool: &str, input: Value| {
-            let input = json!({"tool_name": tool, "tool_input": input}).to_string();
-            answer(input.as_bytes(), &Own::default(), &names, 600_000)
+            hook.answer(&json!({"tool_name": tool, "tool_input": input}), 600_000)
         };
         let new = |input| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": input}});
         let (old, line) = ("cargo test", "evenkeel run -- cargo test");
@@ -315,6 +405,6 @@ mod tests {
         assert_eq!(ask("Write", json!({"command": old})), None);
         assert_eq!(ask("Bash", json!({"command": "ls"})), None);
         assert_eq!(ask("Bash", json!({"command": 3})), None);
-        assert_eq!(answer(b"{", &Own::default(), &names, 1), None);
+        assert_eq!(hook.answer(&Value::Null, 1), None);
     }
 }

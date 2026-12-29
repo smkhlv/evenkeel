@@ -63,11 +63,13 @@ impl Tools {
     /// How `evenkeel hook --try` would run `line`.
     fn hooked(&self, line: &str) -> String {
         let mut cmd = Command::new(BIN);
-        cmd.args(["hook", "--try", line]).env("PATH", self.path());
-        let out = cmd.output().unwrap();
+        cmd.args(["hook", "--try", line]).env_clear();
+        cmd.env("PATH", self.path()).env("HOME", &self.0);
+        let out = cmd.current_dir(&self.0).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         let text = String::from_utf8(out.stdout).unwrap();
-        text.strip_suffix('\n').unwrap().to_owned()
+        // The line calls the program under test by its path, since `PATH` finds the stand-in.
+        text.strip_suffix('\n').unwrap().replace(BIN, "evenkeel")
     }
 }
 
@@ -149,8 +151,8 @@ fn the_hook_answers_on_stdout() {
     let t = Tools::new("json");
     let ask = |input: &str| {
         let mut cmd = Command::new(BIN);
-        cmd.arg("hook").env("PATH", t.path()).stdin(Stdio::piped());
-        cmd.env_remove("BASH_MAX_TIMEOUT_MS");
+        cmd.arg("hook").env_clear().stdin(Stdio::piped());
+        cmd.env("PATH", t.path()).env("HOME", &t.0);
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -164,7 +166,9 @@ fn the_hook_answers_on_stdout() {
             .unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap()
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .replace(BIN, "evenkeel")
     };
     let input = r#"{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cargo test 'é\n'","description":"d"}}"#;
     let want = r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"evenkeel run -- cargo test 'é\n'","description":"d","timeout":600000}}}"#;
@@ -182,4 +186,13 @@ fn the_hook_answers_on_stdout() {
     ] {
         assert_eq!(ask(other), "", "{other}");
     }
+    // The user's settings refuse it: the line stays as the rule knows it.
+    std::fs::create_dir(t.0.join(".claude")).unwrap();
+    let settings = t.0.join(".claude/settings.json");
+    std::fs::write(
+        settings,
+        r#"{"permissions":{"deny":["Bash(cargo test *)"]}}"#,
+    )
+    .unwrap();
+    assert_eq!(ask(input), "");
 }
