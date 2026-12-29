@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use evenkeel_core::config::Mode;
-use evenkeel_core::spec::{HoldName, Label, Mib, Pid, TicketId, WallNs};
+use evenkeel_core::spec::{HoldName, Label, Locks, Mib, Pid, TicketId, WallNs};
 use evenkeel_core::store::Store;
 use evenkeel_core::store::layout::Entry;
 use evenkeel_core::store::publish::{HoldLock, TicketLock};
@@ -101,6 +101,9 @@ fn ticket(store: &Store, l: &str) -> (String, TicketLock) {
         need: Mib(128),
         created_ns: WallNs(host::wall_ns()),
         restart: false,
+        typical_s: 0,
+        light: false,
+        locks: Locks::default(),
     };
     let (name, lock) = store.publish_ticket(&body, 1).ok().unwrap();
     (name.id.format(), lock)

@@ -15,6 +15,15 @@ pub fn duration_text(d: Duration) -> String {
     }
 }
 
+/// A time nobody knows exactly, rounded up: `1 min`, `12 min`, `2 h 5 min`.
+pub fn about_text(d: Duration) -> String {
+    match d.as_secs().div_ceil(60).max(1) {
+        m @ 0..60 => format!("{m} min"),
+        m if m % 60 == 0 => format!("{} h", m / 60),
+        m => format!("{} h {} min", m / 60, m % 60),
+    }
+}
+
 /// Bytes from outside evenkeel, such as a path, a label or another program's message, escaped
 /// for a person.
 pub fn escaped(bytes: impl AsRef<[u8]>) -> String {
@@ -95,6 +104,9 @@ mod tests {
         let secs = [0, 12, 59, 60, 192, 3599, 3723, 90000].map(text).join(" ");
         assert_eq!(secs, "0s 12s 59s 1m00s 3m12s 59m59s 1h02m03s 25h00m00s");
         assert_eq!(duration_text(Duration::from_millis(1999)), "1s");
+        let about = |s| about_text(Duration::from_secs(s));
+        let secs = [0, 60, 61, 3540, 3541, 7201].map(about).join(", ");
+        assert_eq!(secs, "1 min, 1 min, 2 min, 59 min, 1 h, 2 h 1 min");
         assert_eq!(
             (label_text(b""), label_text(b"a\x1b[31m\n")),
             ("(no label)".into(), "a\\x1b[31m\\n".into())

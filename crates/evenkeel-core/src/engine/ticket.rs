@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use evenkeel_sys::fs::{Dir, OpenHow, touch};
 
-use crate::config;
+use crate::config::{self, Rule};
 use crate::engine::Engine;
 use crate::engine::confirm::{Confirm, confirm_room};
 use crate::engine::decide::{
@@ -58,6 +58,9 @@ pub struct Ticket<'e> {
     lock: Option<TicketLock>,
     name: TicketName,
     request: Request,
+    /// The rule the configuration named at the enqueue, then at each attempt: what the election
+    /// goes by.
+    rule: Rule,
     arrival: WallNs,
     history: History,
     /// Last cached Mach sample seen by this waiter alone.
@@ -104,6 +107,9 @@ impl Listed {
             restart: b.restart,
             quiet: false,
             no_stop: false,
+            typical_s: Some(b.typical_s).filter(|&s| s > 0),
+            light: b.light,
+            locks: b.locks.clone(),
             expected_wait: None,
         }
     }
@@ -144,6 +150,9 @@ impl Engine {
             need: req.need,
             created_ns: arrival,
             restart: req.restart,
+            typical_s: req.typical_s,
+            light: req.light,
+            locks: req.locks.clone(),
         };
         let published = self.store().publish_ticket(&body, order_key(arrival));
         let (name, lock) = published.map_err(Refusal::Strict)?;
@@ -154,6 +163,8 @@ impl Engine {
             lock: Some(lock),
             name,
             request: req.clone(),
+            // An unreadable configuration is the attempt's state error.
+            rule: self.config().map(|c| c.rule).unwrap_or_default(),
             arrival,
             history: History::default(),
             last_faults: None,
@@ -176,10 +187,10 @@ impl<'e> Ticket<'e> {
     /// ticket when half of `REFRESH_EVERY` has passed, bumping `gen` after a gap above the stall
     /// time, and reads the queue. A well-formed cancel request refuses; a start request enters the
     /// section for a forced start. Otherwise, once its election is due, it elects; a waiter behind
-    /// a live ticket without a typical run time or a container request waits a second, and any
-    /// other enters the section and attempts admission there: the head within `SECTION_WAIT`,
-    /// backing off from 0.25 s to 0.5 s while it is not admitted, a waiter that may pass it once
-    /// per election, at once. Once the ticket left the queue every step refuses as cancelled.
+    /// a live ticket that it may not pass waits a second, and any other enters the section and
+    /// attempts admission there: the head within `SECTION_WAIT`, backing off from 0.25 s to 0.5 s
+    /// while it is not admitted, a waiter that may pass it once per election, at once. Once the
+    /// ticket left the queue every step refuses as cancelled.
     pub fn step(
         &mut self,
         clock: &mut dyn FnMut() -> Clock,
@@ -203,7 +214,9 @@ impl<'e> Ticket<'e> {
         if !forced && !cancelled && now.mono < self.next_election {
             return Ok(Step::Waiting(self.waiting()));
         }
-        let snap = self.queue(now, false, (cancelled, forced));
+        let mut snap = Snapshot::empty(FormatState::Ours, now);
+        snap.rule = self.rule;
+        let snap = self.queue(snap, false, (cancelled, forced));
         let snap = snap.map_err(Refusal::Strict)?;
         let obs = observer(&snap, self.name.id, &self.request, forced, None);
         let (d, history) = decide(&snap, &obs, std::mem::take(&mut self.history));
@@ -230,10 +243,8 @@ impl<'e> Ticket<'e> {
             WaitReason::BehindTicket
         };
         self.last = (busy, None);
-        let (st, bound) = (
-            self.engine.store(),
-            SECTION_WAIT * u32::from(head || forced),
-        );
+        let waits = head || forced || self.request.light;
+        let (st, bound) = (self.engine.store(), SECTION_WAIT * u32::from(waits));
         let entered = if forced {
             st.enter(bound)
         } else {
@@ -324,8 +335,9 @@ impl<'e> Ticket<'e> {
             };
             snap.holds = live.iter().map(view).collect();
             snap.mem = Some(mem_view(&cfg, &m, &live, now));
-            snap.live = live;
-            if let Some(first) = faults {
+            (snap.live, snap.rule, self.rule) = (live, cfg.rule, cfg.rule);
+            // The slots rule decides on no reading so close that it would have to be confirmed.
+            if let Some(first) = faults.filter(|_| cfg.rule == Rule::Memory) {
                 if repeated_sample(
                     &mut self.last_faults,
                     first,
@@ -343,9 +355,13 @@ impl<'e> Ticket<'e> {
                 return Ok(None);
             }
         }
-        if !self.request.real_memory || snap.live.is_empty() {
-            let queue = self.queue(snap.now, true, (false, forced));
-            snap.tickets = queue.map_err(Refusal::Strict)?.tickets;
+        let alone = match snap.rule {
+            Rule::Memory => self.request.real_memory && !snap.live.is_empty(),
+            Rule::Slots(_) => self.request.light,
+        };
+        if !alone {
+            let queue = self.queue(snap, true, (false, forced));
+            snap = queue.map_err(Refusal::Strict)?;
         }
         let watch = self.engine.store().read_watch();
         let mut obs = observer(&snap, self.name.id, &self.request, forced, Some(&watch));
@@ -363,24 +379,20 @@ impl<'e> Ticket<'e> {
         }
     }
 
-    /// The queue as this waiter decides on it at `clock`, with its own well-formed cancel request
-    /// when one was found; a cancelled or started ticket reads no ticket, for neither decision
-    /// reads one. Outside the section `queue/` is listed again only once `gen` changed since the
-    /// last listing (section 10.3); inside, always, as the re-election lists the tickets ahead.
-    /// Then what the decision reads of the tickets is read afresh.
+    /// What this waiter decides on: `snap`, whose clock, rule and live holds it read, with the
+    /// queue and its own well-formed cancel request when one was found; a cancelled or started
+    /// ticket reads no ticket, for neither decision reads one. Outside the section `queue/` is
+    /// listed again only once `gen` changed since the last listing (section 10.3); inside, always,
+    /// as the re-election lists the tickets ahead. Then what the decision reads of the tickets is
+    /// read afresh.
     fn queue(
         &mut self,
-        clock: Clock,
+        mut snap: Snapshot,
         in_section: bool,
         (cancelled, forced): (bool, bool),
     ) -> Result<Snapshot, StateError> {
         let mine = cancelled.then_some(self.name.id);
-        // A waiter's view: the queue alone, its tickets added below, and the cancel request it
-        // found; it read nothing else, so the rest is an empty directory's.
-        let mut snap = Snapshot {
-            cancel_requests: mine.into_iter().collect(),
-            ..Snapshot::empty(FormatState::Ours, clock)
-        };
+        snap.cancel_requests = mine.into_iter().collect();
         if cancelled || forced {
             return Ok(snap);
         }
@@ -704,11 +716,7 @@ fn observer(
                 },
                 () => AdmissionPath::Head,
             };
-            (
-                machine_gate(path, w, now),
-                calm_left(w, now),
-                pressure_normal(),
-            )
+            (machine_gate(path, w, now), calm_left(w, now), pressure())
         }
     };
     Observer {
@@ -717,15 +725,15 @@ fn observer(
         forced,
         confirm: Confirm::NotChecked,
         gate,
-        pressure_normal: pressure,
+        pressure,
         calm_left: calm,
         in_section: watch.is_some(),
     }
 }
 
 /// The decision for `obs` on `snap` after `history`, with the room confirmed only where section
-/// 12.1's step 6a measures it: once it would admit by turn, by duration or out of turn, with the
-/// memory read. The confirmation is left in `obs`.
+/// 12.1's step 6a measures it: under the memory rule, once it would admit by turn, by duration or
+/// out of turn, with the memory read. The confirmation is left in `obs`.
 fn decide_confirmed(
     snap: &Snapshot,
     obs: &mut Observer,
@@ -737,7 +745,7 @@ fn decide_confirmed(
         d,
         Decision::Admit(How::Turn | How::Duration | How::OutOfTurn, _)
     );
-    match (confirms, &snap.mem) {
+    match (confirms && snap.rule == Rule::Memory, &snap.mem) {
         (true, Some(m)) => {
             let (need, now) = (obs.request.need, snap.now.wall);
             obs.confirm = confirm_room(sampler, &snap.live, need, m.reserve, now, m.total);
@@ -747,19 +755,15 @@ fn decide_confirmed(
     }
 }
 
-/// Whether the kernel's memory pressure level is normal: the test hook's reading `PressureLevel`
-/// first, else the kernel's (macOS: 1 normal, 2 warning, 4 critical). A level of 0, Linux's,
-/// and one that cannot be read are `None`.
-fn pressure_normal() -> Option<bool> {
+/// The kernel's memory pressure level: the test hook's reading `PressureLevel` first, else the
+/// kernel's (macOS: 1 normal, 2 warning, 4 critical). A level of 0, Linux's, and one that cannot be
+/// read are `None`.
+pub fn pressure() -> Option<u32> {
     let level = match hooks::reading("PressureLevel") {
         Some(l) => u32::try_from(l).ok(),
         None => evenkeel_sys::host::pressure_level().ok(),
     };
-    is_normal(level)
-}
-
-fn is_normal(level: Option<u32>) -> Option<bool> {
-    level.filter(|&l| l != 0).map(|l| l == 1)
+    level.filter(|&l| l != 0)
 }
 
 #[cfg(test)]
@@ -769,9 +773,10 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::engine::decide::How;
-    use crate::engine::tests::paths_in;
+    use crate::engine::tests::{MEMORY, paths_in};
     use crate::memsample::{HostSample, Roomy};
-    use crate::spec::{HostNs, Label, Mib};
+    use crate::spec::{HostNs, Label, Locks, Mib};
+    use crate::store::format::FormatState;
     use crate::store::layout::Entry;
     use crate::store::policy::tests::{Scratch, ok};
     use crate::store::publish::HoldLock;
@@ -783,15 +788,10 @@ pub(crate) mod tests {
 
     const MS: u64 = 1_000_000;
 
-    // Only level 1 is normal, and a level of 0 or none is unknown; the kernel's own reading is
-    // known on macOS alone. Mutations: read 0 as not normal; answer normal without reading.
+    // The kernel's own reading is known on macOS alone. Mutation: answer a level without reading.
     #[test]
-    fn the_pressure_is_normal_at_level_1_alone() {
-        let known = [(1, true), (2, false), (4, false)].map(|(l, n)| (Some(l), Some(n)));
-        for (level, want) in known.into_iter().chain([(Some(0), None), (None, None)]) {
-            assert_eq!(is_normal(level), want, "{level:?}");
-        }
-        assert_eq!(pressure_normal().is_some(), cfg!(target_os = "macos"));
+    fn the_pressure_is_read_where_the_kernel_tells() {
+        assert_eq!(pressure().is_some(), cfg!(target_os = "macos"));
     }
 
     // Mutation: include an exact cold start in the margin by changing < to <=.
@@ -878,14 +878,18 @@ pub(crate) mod tests {
         )));
     }
 
-    /// An engine over a new state directory, with `config` as its configuration when not empty.
+    /// An engine over a new state directory, configured with `config`, under the memory rule unless
+    /// that names one.
     pub(crate) fn engine(s: &Scratch, config: &str) -> Engine {
         let Ok(e) = Engine::with_paths(paths_in(s)) else {
             panic!("the engine did not open");
         };
-        if !config.is_empty() {
-            std::fs::write(&e.paths().config_file, config).unwrap();
-        }
+        let rule = if config.contains("[queue]") {
+            ""
+        } else {
+            MEMORY
+        };
+        std::fs::write(&e.paths().config_file, [rule, config].concat()).unwrap();
         e
     }
 
@@ -907,6 +911,8 @@ pub(crate) mod tests {
             real_memory: false,
             typical_s: 0,
             arrival: None,
+            light: false,
+            locks: Locks::default(),
         }
     }
 
@@ -1303,6 +1309,9 @@ pub(crate) mod tests {
                 need,
                 created_ns,
                 restart,
+                typical_s: 0,
+                light: false,
+                locks: Locks::default(),
             };
             let _b = ok(e.store().publish_ticket(&b, order_key(b.created_ns)));
             drop(sec);
@@ -1520,7 +1529,9 @@ pub(crate) mod tests {
     fn queue_first(t: &mut Ticket<'_>, sec: &Section<'_>, clock: Clock) -> (Decision, String) {
         let (e, id) = (t.engine, t.name.id);
         let cancelled = ok(requested(e.store(), Entry::Cancel, &id));
-        let mut snap = ok(t.queue(clock, true, (cancelled, false)));
+        let snap = Snapshot::empty(FormatState::Ours, clock);
+        let mut snap = ok(t.queue(snap, true, (cancelled, false)));
+        snap.rule = t.rule;
         let (cfg, m) = (ok(e.config()), ok(config::machine()));
         let (live, quiet) = (ok(sec.live_holds()).0, ok(e.store().marks(Entry::Quiet)));
         let view = |h: &LiveHold| {

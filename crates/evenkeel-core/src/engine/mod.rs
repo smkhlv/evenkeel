@@ -146,7 +146,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// The configuration of the tests that are about the memory rule.
+    pub(crate) const MEMORY: &str = "[queue]\nrule = \"memory\"\n";
+
+    /// The paths in `s`, configured for the memory rule unless a configuration is there already.
     pub(crate) fn paths_in(s: &Scratch) -> Paths {
+        let config = s.state().join("config.toml");
+        if s.state().is_dir() && !config.exists() {
+            std::fs::write(&config, MEMORY).unwrap();
+        }
         Paths {
             state_dir: s.state(),
             config_file: s.state().join("config.toml"),

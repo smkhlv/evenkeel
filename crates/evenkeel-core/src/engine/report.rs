@@ -12,14 +12,14 @@ use std::time::Duration;
 use crate::store::try_lock;
 use evenkeel_sys::fs::OpenHow;
 
-use crate::config::{self, Config, Machine, Mode};
+use crate::config::{self, Config, Machine, Mode, Rule};
 use crate::engine::Engine;
-use crate::engine::decide::Clock;
+use crate::engine::decide::{Clock, slots};
 use crate::engine::gate::{GateReason, calm_left, host_now};
 use crate::engine::reserve::{expected_wait, left_s, reserve, room};
 use crate::errors::{Op, StateError};
 use crate::memsample::Sampler;
-use crate::spec::{HoldName, HostNs, Mib, Pid, ProcRoot, TicketId, Untrusted, WallNs};
+use crate::spec::{HoldName, HostNs, Locks, Mib, Pid, ProcRoot, TicketId, Untrusted, WallNs};
 use crate::state::{fresh, room_of};
 use crate::store::degraded::DegradedRecord;
 use crate::store::format::FormatState;
@@ -42,6 +42,11 @@ pub struct Snapshot {
     pub format: FormatState,
     pub r#gen: Gen,
     pub section: SectionInfo,
+    /// What lets a run start beside others, from the configuration, its default when that cannot
+    /// be read.
+    pub rule: Rule,
+    /// Every run of this machine is in shadow (PROTOCOL.md section 13.5).
+    pub shadow: bool,
     /// `None` when the configuration or the machine's memory cannot be read; `config_error` says
     /// why.
     pub mem: Option<MemView>,
@@ -59,6 +64,22 @@ pub struct Snapshot {
     pub ignored: Ignored,
     pub config_error: Option<String>,
     pub now: Clock,
+}
+
+impl Snapshot {
+    /// Under the slots rule, how many slots the live holds take and how many there are.
+    pub fn slots(&self) -> Option<(usize, u32)> {
+        match self.rule {
+            Rule::Slots(s) => Some((slots::taken(&self.live), s.heavy)),
+            Rule::Memory => None,
+        }
+    }
+
+    /// The first of `locks` that a run has whose command has not exited, and that run's hold.
+    pub fn lock_holder<'a>(&'a self, locks: &'a Locks) -> Option<(&'a str, &'a HoldView)> {
+        let mut running = self.holds.iter().filter(|h| !h.child_exited);
+        running.find_map(|h| Some((locks.shared(&h.locks)?, h)))
+    }
 }
 
 /// The admission section: whether a client is inside it now, and what `admit.lock`'s body records
@@ -178,6 +199,9 @@ pub struct HoldView {
     pub owner_exited: Option<bool>,
     /// How long its tree has used next to no CPU, in s, while its run measures it; 0 otherwise.
     pub no_cpu_s: u64,
+    /// It takes no slot.
+    pub light: bool,
+    pub locks: Locks,
 }
 
 /// A ticket of the queue.
@@ -195,8 +219,12 @@ pub struct TicketView {
     pub restart: bool,
     pub quiet: bool,
     pub no_stop: bool,
-    /// The expected wait of PROTOCOL.md section 10.3, on the first live ticket only; `None` where
-    /// the rule leaves it unknown.
+    pub typical_s: Option<u64>,
+    pub light: bool,
+    pub locks: Locks,
+    /// The expected wait: under the memory rule that of PROTOCOL.md section 10.3, on the first live
+    /// ticket only; under the slots rule that of section 12.6, on every live one. `None` where the
+    /// rule leaves it unknown.
     pub expected_wait: Option<Duration>,
 }
 
@@ -225,6 +253,12 @@ pub enum WaitReason {
     RestartMargin,
     /// A job marked quiet runs: no other job is admitted.
     Quiet,
+    /// Every slot is taken.
+    SlotsFull,
+    /// Another run holds a lock it asks for.
+    LockHeld,
+    /// Beside a heavy run, while the kernel calls the memory pressure critical.
+    Pressure,
 }
 
 impl WaitReason {
@@ -244,6 +278,9 @@ impl WaitReason {
             RestartCalm { .. } => "restart_calm",
             RestartMargin => "restart_margin",
             Quiet => "quiet",
+            SlotsFull => "slots_full",
+            LockHeld => "lock_held",
+            Pressure => "pressure",
         }
     }
 }
@@ -326,6 +363,8 @@ pub(crate) fn hold_view(
         child_exited: is(|b| b.child_exited),
         owner_exited,
         no_cpu_s: b.filter(|_| measured).map_or(0, |b| b.no_cpu_s),
+        light: is(|b| b.light),
+        locks: b.map(|b| b.locks.clone()).unwrap_or_default(),
     }
 }
 
@@ -356,13 +395,15 @@ struct Queued {
 }
 
 impl Snapshot {
-    /// A snapshot of `format` at `now` with nothing in it: no generation, no section held, no
-    /// memory view, the watchdog's defaults and no entry of any kind.
+    /// A snapshot of `format` at `now` with nothing in it: no generation, no section held, the
+    /// default rule, no memory view, the watchdog's defaults and no entry of any kind.
     pub fn empty(format: FormatState, now: Clock) -> Snapshot {
         Snapshot {
             format,
             r#gen: Gen::default(),
             section: SectionInfo::default(),
+            rule: Rule::default(),
+            shadow: false,
             mem: None,
             watch: WatchView::default(),
             holds: Vec::new(),
@@ -504,10 +545,21 @@ impl Engine {
                 restart: q.body.restart,
                 quiet: marked(&quiet, id),
                 no_stop: marked(&no_stop, id),
+                typical_s: Some(q.body.typical_s).filter(|&s| s > 0),
+                light: q.body.light,
                 expected_wait: head.then(|| head_wait(&q.body)).flatten(),
+                locks: q.body.locks,
                 name: q.name,
             }
         });
+        let mut tickets: Vec<TicketView> = tickets.collect();
+        let rule = cfg.as_ref().map(|c| c.rule).unwrap_or_default();
+        if let (Rule::Slots(s), true) = (rule, full) {
+            let waits = slots::waits(s, &live, &tickets, now.wall);
+            for (t, wait) in tickets.iter_mut().zip(waits) {
+                t.expected_wait = wait;
+            }
+        }
 
         let d = &watch.detector;
         let fresh = fresh(watch.sampled_ns, now.wall);
@@ -541,8 +593,10 @@ impl Engine {
             format,
             r#gen,
             section,
+            rule,
+            shadow: cfg.as_ref().is_ok_and(|c| c.shadow),
             holds: holds.collect(),
-            tickets: tickets.collect(),
+            tickets,
             live,
             mem,
             watch: watch_view,

@@ -555,6 +555,9 @@ fn the_enqueue_line_reads_no_queue() {
         need,
         created_ns,
         restart: false,
+        typical_s: 0,
+        light: false,
+        locks: Default::default(),
     };
     let (dead, _) = st.publish_ticket(&dead, 1).ok().unwrap();
     drop(sec);

@@ -23,6 +23,7 @@ complete -c evenkeel -n __fish_use_subcommand -f -a report -d 'summarize the run
 complete -c evenkeel -n __fish_use_subcommand -f -a version -d 'print the version and the protocol formats implemented'
 
 complete -c evenkeel -n '__evenkeel_in run' -l label -x -d 'a name for the request'
+complete -c evenkeel -n '__evenkeel_in run' -l lock -x -d 'something only one command may use at a time, such as phone'
 complete -c evenkeel -n '__evenkeel_in run' -l mem -x -d 'memory the command needs, such as 3G or 768M'
 complete -c evenkeel -n '__evenkeel_in run' -l restart -x -a 'yes no' -d 'whether evenkeel may stop the command and run it again'
 complete -c evenkeel -n '__evenkeel_in run' -l shadow -d 'start at once and record what the queue would have decided'

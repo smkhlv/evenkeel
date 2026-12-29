@@ -12,7 +12,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::config::file::read_followed;
-use crate::spec::{Label, Mib};
+use crate::spec::{Label, Locks, Mib};
 
 /// A loaded needs file. An entry is read only when its label is looked up, so a bad entry fails
 /// only the runs with that label.
@@ -30,6 +30,8 @@ pub struct Entry {
     pub restart: bool,
     /// The run's need; `None` when the entry leaves it out.
     pub mem: Option<Mib>,
+    /// What the run holds alone, as with `--lock`.
+    pub locks: Locks,
 }
 
 /// Why the needs file, or one of its entries, cannot be read. It holds the file's text as it is: a
@@ -71,8 +73,9 @@ pub fn parse(text: &str) -> Result<Needs, NeedsError> {
 
 impl Needs {
     /// The entry for `label`. An empty label finds nothing. `mem` is a size above 0, a string or
-    /// an integer of GiB; `restart` and `no_restart` are booleans, and `no_restart` wins. Other
-    /// keys are ignored; a known key with a bad value is an error naming the label and the key.
+    /// an integer of GiB; `lock` is a lock's name, or several with commas between; `restart` and
+    /// `no_restart` are booleans, and `no_restart` wins. Other keys are ignored; a known key with a
+    /// bad value is an error naming the label and the key.
     pub fn lookup(&self, label: &Label) -> Result<Option<Entry>, NeedsError> {
         let Ok(name) = std::str::from_utf8(label.as_bytes()) else {
             return Ok(None);
@@ -91,6 +94,10 @@ impl Needs {
         if let Some(value) = table.get("mem") {
             entry.mem = Some(size(value).map_err(|why| bad("mem", why))?);
         }
+        if let Some(value) = table.get("lock") {
+            let locks = value.as_str().and_then(Locks::parse);
+            entry.locks = locks.ok_or_else(|| bad("lock", format!("{value}: want {LOCK_WANT}")))?;
+        }
         for (key, to) in [
             ("no_restart", &mut entry.no_restart),
             ("restart", &mut entry.restart),
@@ -103,6 +110,9 @@ impl Needs {
         Ok(Some(entry))
     }
 }
+
+/// What the name of a lock may be, for a message.
+pub const LOCK_WANT: &str = "a name of a to z, 0 to 9, -, _ and ., such as phone, at most 4";
 
 /// A value written as a size above 0, a string or a TOML integer of GiB, in MiB.
 fn size(value: &toml::Value) -> Result<Mib, String> {
@@ -152,8 +162,8 @@ mod tests {
         }
     }
 
-    // An entry holds a mem pin, as a string or a TOML integer of GiB, and the marks no_restart and
-    // restart; a key it does not know is ignored, the removed docker_mem and docker_forward among them even
+    // An entry holds a mem pin, as a string or a TOML integer of GiB, its locks, and the marks
+    // no_restart and restart; a key it does not know is ignored, the removed docker_mem and docker_forward among them even
     // with values they never took, and an empty label finds nothing. Mutation: read only strings
     // → entry "b" red; reject an unknown key → entry "a" red.
     #[test]
@@ -169,6 +179,7 @@ docker_forward = "yes"
 [needs."b"]
 mem = 3
 restart = true
+lock = "stack,phone"
 [needs.""]
 mem = 1
 "#,
@@ -181,6 +192,7 @@ mem = 1
                     mem: Some(Mib(2048)),
                     no_restart: true,
                     restart: false,
+                    locks: Locks::default(),
                 },
             ),
             (
@@ -189,6 +201,7 @@ mem = 1
                     mem: Some(Mib(3072)),
                     no_restart: false,
                     restart: true,
+                    locks: Locks::parse("phone,stack").unwrap(),
                 },
             ),
         ] {
@@ -217,6 +230,9 @@ mem = 1
             "mem = 1.5",
             r#"no_restart = "no""#,
             "restart = 1",
+            "lock = 1",
+            r#"lock = "Phone""#,
+            r#"lock = """#,
         ] {
             let needs = parse(&format!("[needs.\"a\"]\n{key}\n")).unwrap();
             let err = needs.lookup(&label("a")).unwrap_err().0;

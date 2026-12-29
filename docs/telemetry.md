@@ -140,7 +140,7 @@ snapshot that line reads. A failed snapshot leaves out the keys from `headroom_m
 
 | key | meaning |
 |---|---|
-| `reason` | what the last step found: `behind_ticket`, `section_busy`, `room_short`, `memory_refresh` (waiting for a fresh Mach reading), `behind_head`, `watch_level`, `watch_spacing`, `restart_stale`, `restart_level`, `restart_calm`, `restart_margin`, `quiet` (a job marked quiet runs) |
+| `reason` | what the last step found: `behind_ticket`, `section_busy`, `room_short`, `memory_refresh` (waiting for a fresh Mach reading), `behind_head`, `watch_level`, `watch_spacing`, `restart_stale`, `restart_level`, `restart_calm`, `restart_margin`, `quiet` (a job marked quiet runs), `lock_held` (a lock it asks for is held), and under the slots rule `slots_full` and `pressure` (the kernel calls the memory pressure critical) |
 | `reason_s` | seconds waited on each reason since the last line; `enqueue` is the attempt's time from its start to the end of its first step: reading the configuration, publishing the ticket, which waits for the admission section while that is held, and that step |
 | `evals` | admission attempts so far |
 | `max_gap_ms` | the longest time between two steps since the last line |
@@ -163,7 +163,7 @@ snapshot that line reads. A failed snapshot leaves out the keys from `headroom_m
 | `headroom_mib`, `headroom_ok`, `reserve_mib`, `room_mib` | as on `waiting`, from the configuration, the machine's memory and the live holds, read just after the admission |
 | `watch_gate` | what the watch state could tell: `checked`, `stale`, `unknown`, `no_holds` |
 | `w_s` | the expected wait, when computed |
-| `pass` | how a run started ahead of the head: `duration` (it ends within the head's expected wait), `turn` (out of turn) or `forced` (on a `evenkeel start` request, whatever the room); absent for the head |
+| `pass` | how a run started ahead of the head: `duration` (it ends within the head's expected wait), `turn` (out of turn), `light` (it takes no slot) or `forced` (on a `evenkeel start` request or in shadow, whatever the room); absent for the head |
 
 ### A wait that ends without a start
 

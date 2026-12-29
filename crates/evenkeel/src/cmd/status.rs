@@ -8,7 +8,7 @@ use evenkeel_core::config::{self, Mode, Paths};
 use evenkeel_core::engine::decide::{Clock, admits};
 use evenkeel_core::engine::report::{HoldView, Snapshot, TicketView, WatchView, mem_view};
 use evenkeel_core::memsample::Sampler;
-use evenkeel_core::spec::{FORMAT, HoldName, Mib, WallNs, format_mib};
+use evenkeel_core::spec::{FORMAT, HoldName, Locks, Mib, WallNs, format_mib};
 use evenkeel_core::store::degraded::DegradedRecord;
 use evenkeel_core::store::format::FormatState;
 use evenkeel_core::store::side::hold_id;
@@ -17,14 +17,14 @@ use evenkeel_core::wire::escape::escape_json_line;
 use evenkeel_core::wire::files::Degraded;
 use serde::Serialize;
 
-use crate::cli::StatusOpts;
+use crate::cli::{RunMode, StatusOpts};
 use crate::cmd::status_docker::{DockerView, docker_text, docker_view};
 use crate::exit::{ExitStatus, Io};
 use crate::support::{
     FAILS_OPEN, RealClock, hold_need_text, ignored_text, mode_text, open_engine, quiet_labels,
-    section_holder_text, since, waiting_tickets,
+    section_holder_text, since, slots_text, waiting_tickets,
 };
-use crate::text::{duration_text, escaped, format_pair, label_text, plural, utc};
+use crate::text::{about_text, duration_text, escaped, format_pair, label_text, plural, utc};
 
 /// The `status --json` document's schema number.
 const SCHEMA: u32 = 1;
@@ -96,12 +96,14 @@ pub(crate) fn unread(paths: &Paths, now: Clock) -> Snapshot {
         _ => None,
     };
     let machine = machine.and_then(Result::ok);
+    let rule = cfg.as_ref().map(|c| c.rule).unwrap_or_default();
     let mem = (cfg.as_ref().ok().zip(machine)).map(|(c, m)| mem_view(c, &m, &[], now.wall));
     let watch = WatchView {
         mode: cfg.map_or(Mode::default(), |c| c.mode),
         ..WatchView::default()
     };
     Snapshot {
+        rule,
         mem,
         watch,
         config_error,
@@ -135,6 +137,14 @@ fn text(v: &View) -> String {
         let e = e.strip_prefix("configuration ").unwrap_or(e);
         out.push(format!("CONFIGURATION ERROR: {}", escaped(e)));
     }
+    if s.shadow {
+        out.push(
+            "mode: shadow: every run starts at once, and evenkeel only records what the queue would \
+             have decided (`evenkeel mode decide` lets it decide)"
+                .into(),
+        );
+    }
+    out.extend(slots_text(s).map(|t| format!("slots: {t}")));
     out.push(match s.mem.as_ref().filter(|m| m.headroom.is_some()) {
         _ if s.config_error.is_some() => {
             "mem: not known, the configuration cannot be read (runs fail open until it is fixed)"
@@ -164,7 +174,8 @@ fn text(v: &View) -> String {
         out.push(format!("quiet window: no other job starts until {quiet}"));
     }
     out.push(heading("queue", "empty", s.tickets.is_empty()));
-    out.extend(s.tickets.iter().map(|t| ticket_line(t, now)));
+    let slots = s.slots().is_some();
+    out.extend(s.tickets.iter().map(|t| ticket_line(t, slots, now)));
     match &v.docker {
         Some(d) => out.push(docker_text(d).trim_end_matches('\n').to_owned()),
         None if cfg!(target_os = "macos") => out.push(
@@ -280,10 +291,23 @@ fn watch_line(w: &WatchView, idle: bool) -> String {
     }
 }
 
-/// A mark's words on a hold's or a ticket's line.
-fn marks_text(quiet: bool, no_stop: bool) -> String {
-    let quiet = if quiet { "  quiet window" } else { "" };
-    quiet.to_owned() + if no_stop { "  do not stop" } else { "" }
+/// A mark's words on a hold's or a ticket's line, its locks and whether it takes no slot.
+fn marks_text(quiet: bool, no_stop: bool, light: bool, locks: &Locks) -> String {
+    let mut words = String::new();
+    for (_, w) in [
+        (light, "  light"),
+        (quiet, "  quiet window"),
+        (no_stop, "  do not stop"),
+    ]
+    .iter()
+    .filter(|(on, _)| *on)
+    {
+        words += w;
+    }
+    for lock in locks.names() {
+        words += &format!("  lock {lock}");
+    }
+    words
 }
 
 /// A live hold at `now`, while `next` is the next stop round's first victim.
@@ -330,11 +354,13 @@ fn hold_line(h: &HoldView, next: Option<&HoldName>, now: WallNs) -> String {
         line += w;
     }
     let id = hold_id(&h.name).map_or_else(|| "?".into(), |id| id.format());
-    format!("{line}{}  id {id}", marks_text(h.quiet, h.no_stop))
+    let marks = marks_text(h.quiet, h.no_stop, h.light, &h.locks);
+    format!("{line}{marks}  id {id}")
 }
 
-/// A ticket of the queue at `now`: its position, `-` when it is dead.
-fn ticket_line(t: &TicketView, now: WallNs) -> String {
+/// A ticket of the queue at `now`: its position, `-` when it is dead, and under the slots rule when
+/// it can expect to start.
+fn ticket_line(t: &TicketView, slots: bool, now: WallNs) -> String {
     let pos = match t.position {
         0 => "-".to_owned(),
         n => n.to_string(),
@@ -345,8 +371,12 @@ fn ticket_line(t: &TicketView, now: WallNs) -> String {
     if t.position == 0 {
         line += "  dead (withdrawn, or its owner exited)";
     }
+    if let Some(wait) = t.expected_wait.filter(|_| slots) {
+        line += &format!("  starts within about {}", about_text(wait));
+    }
     let id = t.name.id.format();
-    format!("{line}{}  id {id}", marks_text(t.quiet, t.no_stop))
+    let marks = marks_text(t.quiet, t.no_stop, t.light, &t.locks);
+    format!("{line}{marks}  id {id}")
 }
 
 // ---------------------------------------------------------------- the document
@@ -365,6 +395,12 @@ struct Doc<'a> {
     config_error: String,
     degraded: Option<DegradedDoc>,
     section: SectionDoc,
+    run_mode: &'static str,
+    rule: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slots: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slots_taken: Option<usize>,
     mem: Option<MemDoc>,
     /// Shown only: admission and the watchdog never read it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -456,6 +492,8 @@ struct HoldDoc {
     typical_s: u64,
     left_s: Option<u64>,
     stoppable: bool,
+    light: bool,
+    locks: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -469,9 +507,12 @@ struct TicketDoc {
     waited_s: f64,
     position: u32,
     state: &'static str,
+    typical_s: u64,
     expected_wait_s: Option<u64>,
     quiet: bool,
     no_stop: bool,
+    light: bool,
+    locks: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -597,6 +638,15 @@ fn document(v: &View) -> Doc<'_> {
         config_error: s.config_error.clone().unwrap_or_default(),
         degraded,
         section: SectionDoc { holder },
+        run_mode: if s.shadow {
+            RunMode::Shadow
+        } else {
+            RunMode::Decide
+        }
+        .name(),
+        rule: s.rule.name(),
+        slots: s.slots().map(|(_, of)| of),
+        slots_taken: s.slots().map(|(taken, _)| taken),
         mem,
         cpus: std::thread::available_parallelism().ok().map(|n| n.get()),
         machine: evenkeel_sys::host::machine_name(),
@@ -641,6 +691,8 @@ fn hold_doc(h: &HoldView, now: WallNs) -> HoldDoc {
         typical_s: h.typical_s.unwrap_or(0),
         left_s: h.left_s,
         stoppable: h.stoppable,
+        light: h.light,
+        locks: h.locks.names().to_vec(),
     }
 }
 
@@ -655,9 +707,12 @@ fn ticket_doc(t: &TicketView, now: WallNs) -> TicketDoc {
         waited_s: since(now, t.created_ns).as_secs_f64(),
         position: t.position,
         state: if t.position == 0 { "dead" } else { "waiting" },
+        typical_s: t.typical_s.unwrap_or(0),
         expected_wait_s: t.expected_wait.map(|w| w.as_secs()),
         quiet: t.quiet,
         no_stop: t.no_stop,
+        light: t.light,
+        locks: t.locks.names().to_vec(),
     }
 }
 
@@ -714,6 +769,8 @@ mod tests {
             child_exited: false,
             owner_exited: Some(false),
             no_cpu_s: 0,
+            light: false,
+            locks: Locks::default(),
         }
     }
 
@@ -733,15 +790,19 @@ learning: 2 running commands have no normal share yet; the watchdog does not cou
   npm run build  pid 4712  mem 512 MiB  held 5s  footprint 100 MiB  arrived 5s ago  next victim
   open  pid 8  unbudgeted  held 0s  footprint 0 MiB
   x\\x1b[2J  pid 9  mem 4059 MiB (asked 4096 MiB)  held 0s  footprint 0 MiB  no CPU for 1h00m  owner exited, held by a descendant  quiet window  do not stop
+  lint  pid 10  mem 90 MiB  held 1s  footprint 0 MiB  light  lock phone  lock stack
   -. gone\\x1b]0;t\\x07  pid 7  need mem 64 MiB  waiting 5s  dead (withdrawn, or its owner exited)
+  2. gone\\x1b]0;t\\x07  pid 7  need mem 64 MiB  waiting 5s  starts within about 6 min  lock phone
+  2. gone\\x1b]0;t\\x07  pid 7  need mem 64 MiB  waiting 5s  lock phone
 degraded: no
 DEGRADED: the record is unreadable; `evenkeel doctor --clear` removes it
 DEGRADED: the budget broke\\nbadly (2 fail-open runs since 2001-09-09T01:46:40Z); `evenkeel doctor --clear` removes the record
 ";
 
     /// Each status line: the watchdog's protection and why not, in its order, with a switch by
-    /// hand; the learning count; a hold's need, footprint, age, marks and
-    /// state, both figures in MiB where they would print alike; a dead ticket; the degraded
+    /// hand; the learning count; a hold's need, footprint, age, marks, locks and
+    /// state, both figures in MiB where they would print alike; a dead ticket, and a waiting one
+    /// with when it can expect to start, which the memory rule does not say; the degraded
     /// record. Every label is escaped. Mutations: print a label without the escaper, and the
     /// hold's and the ticket's rows carry a raw ESC; give the reason at red only, and the floor
     /// row reads protecting.
@@ -775,7 +836,9 @@ DEGRADED: the budget broke\\nbadly (2 fail-open runs since 2001-09-09T01:46:40Z)
         let mut marked = hold(b"x\x1b[2J", 9, 0, 4059);
         (marked.asked, marked.no_cpu_s, marked.owner_exited) = (Mib(4096), 3600, Some(true));
         (marked.quiet, marked.no_stop) = (true, true);
-        let holds = [go, npm, hold(b"open", 8, 0, 0), marked];
+        let mut light = hold(b"lint", 10, 1, 90);
+        (light.light, light.locks) = (true, Locks::parse("stack,phone").unwrap());
+        let holds = [go, npm, hold(b"open", 8, 0, 0), marked, light];
         let next = Some(&holds[1].name);
         let id = |line: String| line.split("  id ").next().unwrap().to_owned();
         got.extend(holds.iter().map(|h| id(hold_line(h, next, NOW))));
@@ -790,7 +853,7 @@ DEGRADED: the budget broke\\nbadly (2 fail-open runs since 2001-09-09T01:46:40Z)
             },
             &Label::new(label.to_vec()).unwrap(),
         );
-        let dead = TicketView {
+        let mut t = TicketView {
             name,
             label: Untrusted::new(label.to_vec()),
             need: Mib(64),
@@ -801,9 +864,15 @@ DEGRADED: the budget broke\\nbadly (2 fail-open runs since 2001-09-09T01:46:40Z)
             restart: false,
             quiet: false,
             no_stop: false,
+            typical_s: None,
+            light: false,
+            locks: Locks::default(),
             expected_wait: None,
         };
-        got.push(id(ticket_line(&dead, NOW)));
+        got.push(id(ticket_line(&t, true, NOW)));
+        (t.position, t.expected_wait) = (2, Some(Duration::from_secs(340)));
+        t.locks = Locks::parse("phone").unwrap();
+        got.extend([true, false].map(|slots| id(ticket_line(&t, slots, NOW))));
 
         let (reason, first_ns, count) = ("the budget broke\nbadly".to_owned(), NOW, 2);
         let read = DegradedRecord::Read(Degraded {

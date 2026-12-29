@@ -116,9 +116,10 @@ impl<'s> Record<'s> {
         }
     }
 
-    /// The run is one of `argv`, that waited `queued` in another queue: its run-log lines say so.
-    pub fn command(&mut self, argv: &[OsString], queued: Option<Duration>) {
-        self.seen = Seen::new(self.store, argv, queued);
+    /// The run asks `req` for `argv`, having waited `queued` in another queue: its run-log lines
+    /// say so.
+    pub fn command(&mut self, req: &Request, argv: &[OsString], queued: Option<Duration>) {
+        self.seen = Seen::new(self.store, req, argv, queued);
     }
 
     /// What the queue would have done with the run, which is in shadow.
@@ -297,6 +298,7 @@ impl<'s> Record<'s> {
             How::Duration => Some("duration"),
             How::OutOfTurn => Some("turn"),
             How::Forced => Some("forced"),
+            How::Light => Some("light"),
             How::Turn | How::Idle | How::Container => None,
         };
         if let Some(pass) = pass {

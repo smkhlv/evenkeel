@@ -26,7 +26,7 @@ use evenkeel_sys::spawn::{Exit, Input, Output, capture};
 
 use crate::cli::MOVE_USAGE;
 use crate::exit::{ExitStatus, Io};
-use crate::text::{duration_text, escaped, label_text};
+use crate::text::{duration_text, escaped, label_text, plural};
 
 /// How long a verb waits to enter the admission section, so that a client stopped inside it
 /// cannot keep the verb waiting; then it refuses.
@@ -83,15 +83,33 @@ pub fn problem(io: &mut Io, cmd: &str, text: &str) -> ExitStatus {
 
 /// Why a waiter asking `req` waits, for a person, from `snap`, in this order: the room it lacks
 /// while a hold is live, then the memory level that holds admissions, then a restart's wait for
-/// calm; empty when none applies. A quiet window (`r`) says until whose end instead.
+/// calm; empty when none applies. A quiet window (`r`) says until whose end instead, and a held
+/// lock by whom. Under the slots rule only a run kept for its memory gives the figures: one that
+/// has others ahead of it says nothing beside its position.
 pub fn reason_text(r: &WaitReason, snap: &Snapshot, req: &Request) -> String {
-    if *r == WaitReason::MemoryRefresh {
-        return "waiting for a fresh memory reading".into();
-    }
-    if *r == WaitReason::Quiet {
-        let until = Some(quiet_labels(snap)).filter(|q| !q.is_empty());
-        let until = until.unwrap_or_else(|| "a quiet job ends".into());
-        return format!("a quiet window is open: no job starts until {until}");
+    match r {
+        WaitReason::MemoryRefresh => return "waiting for a fresh memory reading".into(),
+        WaitReason::Quiet => {
+            let until = Some(quiet_labels(snap)).filter(|q| !q.is_empty());
+            let until = until.unwrap_or_else(|| "a quiet job ends".into());
+            return format!("a quiet window is open: no job starts until {until}");
+        }
+        WaitReason::LockHeld => {
+            let by = snap.lock_holder(&req.locks).map(|(lock, h)| {
+                let (label, pid) = (label_text(h.label.as_bytes()), h.pid.get());
+                let held = duration_text(since(snap.now.wall, h.start_ns));
+                format!("{label} pid {pid} has the lock {lock} ({held})")
+            });
+            return by.unwrap_or_default();
+        }
+        WaitReason::Pressure => return "the machine's memory pressure is critical".into(),
+        WaitReason::SlotsFull => return slots_text(snap).unwrap_or_default(),
+        WaitReason::BehindHead | WaitReason::BehindTicket | WaitReason::SectionBusy
+            if snap.slots().is_some() =>
+        {
+            return String::new();
+        }
+        _ => {}
     }
     let mem = snap.mem.as_ref();
     let room = mem.and_then(|m| if req.real_memory { m.real_room } else { m.room });
@@ -107,6 +125,13 @@ pub fn reason_text(r: &WaitReason, snap: &Snapshot, req: &Request) -> String {
         }
         _ => String::new(),
     }
+}
+
+/// Under the slots rule, `2 of 2 slots are taken`.
+pub fn slots_text(snap: &Snapshot) -> Option<String> {
+    let (taken, of) = snap.slots()?;
+    let are = plural(usize::try_from(of).unwrap_or(0), "slot is", "slots are");
+    Some(format!("{taken} of {of} {are} taken"))
 }
 
 /// What a hold reserves, for a person: `mem 3 GiB`, or `unbudgeted` for a run outside the budget.
@@ -402,13 +427,15 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
+    use evenkeel_core::config::{Rule, Slots};
     use evenkeel_core::engine::cancel::TicketRef;
     use evenkeel_core::engine::errors::{LiveJob, Misuse, Stopped};
     use evenkeel_core::engine::report::{MemView, WatchView};
     use evenkeel_core::errors::{Op, StateError};
-    use evenkeel_core::spec::{Label, Pid, Untrusted};
+    use evenkeel_core::spec::{Label, Locks, Pid, Untrusted};
     use evenkeel_core::store::format::FormatState;
     use evenkeel_core::store::r#gen::Gen;
+    use evenkeel_core::store::holds::LiveHold;
 
     use super::*;
     use crate::exit::tests::captured;
@@ -447,6 +474,8 @@ mod tests {
             child_exited: false,
             owner_exited: None,
             no_cpu_s: 0,
+            light: false,
+            locks: Locks::default(),
         }
     }
 
@@ -485,6 +514,7 @@ mod tests {
             mem,
             watch,
             holds,
+            rule: Rule::Memory,
             ..Snapshot::empty(FormatState::Ours, RealClock.now())
         }
     }
@@ -498,6 +528,8 @@ mod tests {
             real_memory,
             typical_s,
             arrival: None,
+            light: false,
+            locks: Locks::default(),
         }
     }
 
@@ -596,6 +628,54 @@ observe mode switched by hand until switched back, the configuration says enforc
         assert_eq!(got + "\n", TEXTS);
         let long = "a".repeat(300);
         assert_eq!(command(&[&long]), format!("`{}...`", &long[..200]));
+    }
+
+    /// Why a run waits under the slots rule and for a lock: how many slots are taken, who has the
+    /// lock, that the pressure is critical; nothing beside its position when others are ahead, and
+    /// the memory rule's figures only for a run kept for its memory. Mutation: give the figures
+    /// whatever the reason, and the row behind the head reads `needs 2 GiB, 1 GiB free`.
+    #[test]
+    fn why_a_run_waits_for_a_slot_or_a_lock() {
+        let mut busy = hold("ios\x1b[2J", 4711, 192, 2048, false);
+        busy.locks = Locks::parse("phone,sim").unwrap();
+        let rooms = Some((1024, 1024));
+        let mut s = snap(vec![busy], rooms, Level::Green, false);
+        s.rule = Rule::Slots(Slots::default());
+        s.now.wall = WallNs(NOW);
+        let live = |pid: i64| {
+            let (pid, start) = (Pid::new(pid).unwrap(), WallNs(1));
+            let name = HoldName::new(start, pid, 1, &label(b"x")).unwrap();
+            LiveHold { name, body: None }
+        };
+        s.live = vec![live(1), live(2)];
+        let mut req = request(2048, false, false);
+        req.locks = Locks::parse("sim,stack").unwrap();
+        use WaitReason::*;
+        let each = [
+            SlotsFull,
+            LockHeld,
+            Pressure,
+            BehindHead,
+            BehindTicket,
+            RoomShort,
+        ];
+        let got = each.map(|why| reason_text(&why, &s, &req)).join("\n");
+        let want = "2 of 2 slots are taken\n\
+                    ios\\x1b[2J pid 4711 has the lock sim (3m12s)\n\
+                    the machine's memory pressure is critical\n\n\n\
+                    needs 2 GiB, 1 GiB free";
+        assert_eq!(got, want);
+        s.rule = Rule::Slots(Slots {
+            heavy: 1,
+            ..Slots::default()
+        });
+        assert_eq!(slots_text(&s).unwrap(), "2 of 1 slot is taken");
+        s.rule = Rule::Memory;
+        assert_eq!(slots_text(&s), None);
+        assert_eq!(
+            reason_text(&BehindHead, &s, &req),
+            "needs 2 GiB, 1 GiB free"
+        );
     }
 
     /// The line each refusal prints, after its exit status, for the command before it; `ID`, `ID2`

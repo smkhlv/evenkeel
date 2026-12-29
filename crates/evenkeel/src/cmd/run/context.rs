@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use evenkeel_core::context::{Context, Key};
 use evenkeel_core::memsample;
+use evenkeel_core::spec::Request;
 use evenkeel_core::store::Store;
 use evenkeel_sys::host::{self, CpuTicks};
 
@@ -29,10 +30,13 @@ struct Counters {
 }
 
 impl Seen {
-    /// The context of a run of `argv` in the working directory, that waited `queued` elsewhere.
-    pub fn new(store: &Store, argv: &[OsString], queued: Option<Duration>) -> Seen {
+    /// The context of the run asking `req` for `argv` in the working directory, that waited
+    /// `queued` elsewhere.
+    pub fn new(store: &Store, req: &Request, argv: &[OsString], queued: Option<Duration>) -> Seen {
         let mut ctx = Context {
             queued_s: queued.map(|q| q.as_secs_f64()),
+            light: req.light,
+            locks: Some(req.locks.to_string()).filter(|l| !l.is_empty()),
             ..Context::default()
         };
         let dir = std::env::current_dir().ok();

@@ -7,6 +7,7 @@ mod election;
 mod order;
 mod outofturn;
 mod quiet;
+mod slots;
 mod smoke;
 mod start;
 
@@ -14,7 +15,7 @@ use super::*;
 use crate::engine::report::{MemView, WatchView, hold_view};
 use crate::engine::reserve::room;
 use crate::engine::reserve::tests::TOTAL;
-use crate::spec::{Label, Mib, Pid};
+use crate::spec::{Label, Locks, Mib, Pid};
 use crate::state::room_of;
 use crate::store::format::FormatState;
 use crate::store::r#gen::Gen;
@@ -52,6 +53,9 @@ pub(crate) fn ticket(n: u32, need: u64, mtime: i64) -> TicketView {
         restart: false,
         quiet: false,
         no_stop: false,
+        typical_s: None,
+        light: false,
+        locks: Locks::default(),
         expected_wait: None,
     }
 }
@@ -98,6 +102,7 @@ pub(crate) fn snap(
             fresh: true,
             ..WatchView::default()
         },
+        rule: Rule::Memory,
         holds: (live.iter())
             .map(|h| hold_view(h, NOW, TOTAL, Some(false), (false, false)))
             .collect(),
@@ -119,11 +124,13 @@ pub(crate) fn observer(n: u32, need: u64, typical_s: u64) -> Observer {
             real_memory: false,
             typical_s,
             arrival: None,
+            light: false,
+            locks: Locks::default(),
         },
         forced: false,
         confirm: Confirm::NotChecked,
         gate: Gate::Go { record_admit: None },
-        pressure_normal: Some(true),
+        pressure: Some(1),
         calm_left: Duration::ZERO,
         in_section: true,
     }

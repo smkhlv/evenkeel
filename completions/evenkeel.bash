@@ -31,10 +31,10 @@ _evenkeel() {
 	case $prev in
 	--restart) opts='yes no' ;;
 	--on-timeout) opts='run fail' ;;
-	--mem | --label | --queued | --timeout | --to | --days | --before | --after) return ;;
+	--mem | --label | --lock | --queued | --timeout | --to | --days | --before | --after) return ;;
 	*)
 		case $cmd in
-		run) opts='--label --mem --restart --shadow --queued --timeout --on-timeout --no-wait --strict --' ;;
+		run) opts='--label --lock --mem --restart --shadow --queued --timeout --on-timeout --no-wait --strict --' ;;
 		status) opts='--json --docker' ;;
 		cancel) opts='--label' ;;
 		move) opts='--label --first --last --before --after' ;;

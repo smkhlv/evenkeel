@@ -1,10 +1,10 @@
 //! The bodies of a ticket and a hold (PROTOCOL.md sections 7.3 and 7.4) at format 8. The keys of
-//! the Docker forwarder and of the VM wait, and a ticket's `typical_s`, are not in these tables:
-//! a client of an older format that writes them writes unknown keys, which are read and dropped.
+//! the Docker forwarder and of the VM wait are not in these tables: a client of an older format
+//! that writes them writes unknown keys, which are read and dropped.
 
 use std::fmt::Display;
 
-use crate::spec::{HoldName, Label, MAX_NEED_MIB, Mib, Ns, Pid, Request, WallNs};
+use crate::spec::{HoldName, Label, Locks, MAX_NEED_MIB, Mib, Ns, Pid, Request, WallNs};
 use crate::wire::strict::{ANY_INT, Malformed, StrictObject, check, malformed, read_strict};
 
 /// The body of a queue entry (PROTOCOL.md section 7.3).
@@ -17,6 +17,12 @@ pub struct Ticket {
     pub created_ns: WallNs,
     /// A stopped run coming back; omitted when false.
     pub restart: bool,
+    /// Optional: the label's typical run time in seconds, 0 when it has none.
+    pub typical_s: u64,
+    /// Optional: it takes no slot and waits behind no one.
+    pub light: bool,
+    /// Optional: the locks it asks for.
+    pub locks: Locks,
 }
 
 /// The body of a holds entry (PROTOCOL.md section 7.4): the reservation of a run and what its run
@@ -65,6 +71,10 @@ pub struct Hold {
     pub forced: bool,
     /// Optional: the build daemons whose memory and time the run counts as its own.
     pub daemons: Vec<Pid>,
+    /// Optional: the run takes no slot.
+    pub light: bool,
+    /// Optional: the locks the run holds.
+    pub locks: Locks,
 }
 
 /// The most daemons a hold names: a build has two.
@@ -80,6 +90,9 @@ impl Ticket {
             restart: o
                 .optional("restart", StrictObject::boolean)?
                 .unwrap_or(false),
+            typical_s: o.optional("typical_s", count)?.unwrap_or(0),
+            light: o.optional("light", StrictObject::boolean)?.unwrap_or(false),
+            locks: o.optional("locks", locks)?.unwrap_or_default(),
         })
     }
 
@@ -93,6 +106,9 @@ impl Ticket {
         w.value("need_mib", self.need.0);
         w.value("created_ns", self.created_ns.0);
         w.option("restart", true, self.restart);
+        w.option("typical_s", self.typical_s, self.typical_s != 0);
+        w.option("light", true, self.light);
+        w.locks(&self.locks);
         let b = w.end();
         Ticket::decode(&b).map(|_| b)
     }
@@ -129,6 +145,8 @@ impl Hold {
             target: None,
             forced: false,
             daemons: Vec::new(),
+            light: req.light,
+            locks: req.locks.clone(),
         }
     }
 
@@ -175,6 +193,8 @@ impl Hold {
                 .optional("forced", StrictObject::boolean)?
                 .unwrap_or(false),
             daemons: o.optional("daemons", pids)?.unwrap_or_default(),
+            light: o.optional("light", StrictObject::boolean)?.unwrap_or(false),
+            locks: o.optional("locks", locks)?.unwrap_or_default(),
         })
     }
 
@@ -221,6 +241,8 @@ impl Hold {
             let pids: Vec<String> = self.daemons.iter().map(|p| p.get().to_string()).collect();
             w.string("daemons", pids.join(",").as_bytes());
         }
+        w.option("light", true, self.light);
+        w.locks(&self.locks);
         let mut b = w.end();
         b.resize(b.len().max(len), b' ');
         let (start_ns, pid, display) = (self.start_ns, self.pid, Vec::new());
@@ -245,6 +267,11 @@ fn pids(o: &StrictObject, key: &str) -> Result<Vec<Pid>, Malformed> {
     let pids: Option<Vec<Pid>> = o.str(key)?.split(',').map(pid).collect();
     pids.filter(|p| p.len() <= MAX_DAEMONS)
         .ok_or_else(|| malformed(format!("{key:?} is not a list of process ids")))
+}
+
+/// Lock names with a comma between.
+fn locks(o: &StrictObject, key: &str) -> Result<Locks, Malformed> {
+    Locks::parse(o.str(key)?).ok_or_else(|| malformed(format!("{key:?} is not a list of locks")))
 }
 
 /// An integer of at least 0.
@@ -312,6 +339,13 @@ impl Writer {
         }
     }
 
+    /// The locks, written only when there is one.
+    fn locks(&mut self, locks: &Locks) {
+        if !locks.is_empty() {
+            self.string("locks", locks.to_string().as_bytes());
+        }
+    }
+
     /// A string of UTF-8 bytes: a quote, a backslash and the C0 controls escaped, the rest as is.
     fn string(&mut self, key: &str, text: &[u8]) {
         self.key(key);
@@ -336,6 +370,7 @@ impl Writer {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::spec::MAX_LOCK_BYTES;
     use crate::wire::files::Cancel;
     use crate::wire::strict::MAX_BODY_BYTES;
     use serde_json::Value;
@@ -408,7 +443,7 @@ mod tests {
         let count = |kind: &str| cases.iter().filter(|c| c.0 == kind).count();
         assert_eq!(
             (count("cancel"), count("hold"), count("ticket")),
-            (15, 76, 64)
+            (15, 84, 73)
         );
         for (kind, stem, body) in &cases {
             let case = format!("{kind}/{stem}");
@@ -435,6 +470,9 @@ mod tests {
             need: Mib(3072),
             created_ns: WallNs(1791720000000000000),
             restart: false,
+            typical_s: 0,
+            light: false,
+            locks: Locks::default(),
         };
         let plain = br#"{"label":"gate:unit","need_mib":3072,"created_ns":1791720000000000000}"#;
         assert_eq!(t.encode().unwrap(), plain);
@@ -445,8 +483,19 @@ mod tests {
         let b = back.encode().unwrap();
         assert!(b.ends_with(br#""created_ns":1791720000000000000,"restart":true}"#));
         assert_eq!(Ticket::decode(&b), Ok(back));
-        // Unknown keys, such as typical_s and docker_need_mib, are dropped.
-        let old = br#"{"label":"gate:unit","need_mib":3072,"created_ns":1791720000000000000,"typical_s":-1,"docker_need_mib":0}"#;
+        let all = Ticket {
+            typical_s: 340,
+            light: true,
+            locks: Locks::parse("stack,phone").unwrap(),
+            ..t.clone()
+        };
+        let b = all.encode().unwrap();
+        assert!(b.ends_with(
+            br#""created_ns":1791720000000000000,"typical_s":340,"light":true,"locks":"phone,stack"}"#
+        ));
+        assert_eq!(Ticket::decode(&b), Ok(all));
+        // Unknown keys, such as docker_need_mib, are dropped.
+        let old = br#"{"label":"gate:unit","need_mib":3072,"created_ns":1791720000000000000,"docker_need_mib":0}"#;
         assert_eq!(
             Ticket::decode(old).and_then(|t| t.encode()),
             Ok(plain.to_vec())
@@ -487,6 +536,8 @@ mod tests {
             target: None,
             forced: false,
             daemons: Vec::new(),
+            light: false,
+            locks: Locks::default(),
         }
     }
 
@@ -527,9 +578,11 @@ mod tests {
             trimmed: true,
             target: Some(Mib(1)),
             forced: true,
+            light: true,
+            locks: Locks::parse("phone").unwrap(),
             ..h.clone()
         };
-        let full = br#"{"label":"x","pid":7300,"start_ns":3,"arrival_ns":2,"need_mib":2048,"typical_s":40,"stops":1,"footprint_mib":900,"d_user_ns":10,"d_sys_ns":20,"d_page_wait_ns":30,"normal_share":0.04,"sampled_ns":40,"victim":true,"learned":true,"child_exited":false,"cpu_ns":8,"typical_cpu_s":10.5,"stall_ewma":0.25,"container":true,"no_cpu_s":2100,"asked_mib":4000,"trimmed":true,"target_mib":1,"forced":true}"#;
+        let full = br#"{"label":"x","pid":7300,"start_ns":3,"arrival_ns":2,"need_mib":2048,"typical_s":40,"stops":1,"footprint_mib":900,"d_user_ns":10,"d_sys_ns":20,"d_page_wait_ns":30,"normal_share":0.04,"sampled_ns":40,"victim":true,"learned":true,"child_exited":false,"cpu_ns":8,"typical_cpu_s":10.5,"stall_ewma":0.25,"container":true,"no_cpu_s":2100,"asked_mib":4000,"trimmed":true,"target_mib":1,"forced":true,"light":true,"locks":"phone"}"#;
         assert_eq!(all.encode_padded(0).unwrap(), full);
         assert_eq!(Hold::decode(full, &n), Ok(all));
         // pid and start_ns are the name's.
@@ -556,6 +609,12 @@ mod tests {
     fn largest_label() -> Label {
         let controls = (0u8..0x20).filter(|c| !b"\x08\t\n\x0c\r".contains(c));
         label(&controls.cycle().take(128).collect::<Vec<_>>())
+    }
+
+    /// As many locks as a run asks for, each as long as a name is.
+    fn longest_locks() -> Locks {
+        let names = ["a", "b", "c", "d"].map(|n| n.repeat(MAX_LOCK_BYTES));
+        Locks::parse(&names.join(",")).unwrap()
     }
 
     #[test]
@@ -588,6 +647,8 @@ mod tests {
             target: Some(Mib(MAX_NEED_MIB)),
             forced: true,
             daemons: Vec::new(),
+            light: true,
+            locks: longest_locks(),
         };
         let b = h.encode_padded(0).unwrap();
         assert!(b.len() <= MAX_BODY_BYTES, "{}", b.len());
@@ -597,6 +658,9 @@ mod tests {
             need: Mib(MAX_NEED_MIB),
             created_ns: WallNs(i64::MAX),
             restart: true,
+            typical_s: max,
+            light: true,
+            locks: longest_locks(),
         };
         assert_eq!(Ticket::decode(&t.encode().unwrap()), Ok(t));
     }
@@ -649,6 +713,9 @@ mod tests {
                 need,
                 created_ns,
                 restart,
+                typical_s: 0,
+                light: false,
+                locks: Locks::default(),
             };
             assert!(t.encode().is_err(), "{t:?}");
         }

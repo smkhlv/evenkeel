@@ -1,19 +1,21 @@
 //! The line a waiting run prints at the start of its wait and every 30 s after, such as
-//! `evenkeel: waiting for mem 3 GiB: position 2 (1m00s); needs 3 GiB, 1 GiB free; holders: gate
-//! pid 4711 mem 1 GiB (3m12s)`, and the line a run that waited or was stopped ends with.
+//! `evenkeel: waiting for a slot: position 2 (1m00s); 2 of 2 slots are taken; starts within about
+//! 6 min; holders: gate pid 4711 mem 1 GiB (3m12s)`, or under the memory rule `evenkeel: waiting
+//! for mem 3 GiB: position 2 (1m00s); needs 3 GiB, 1 GiB free; holders: …`, and the line a run that
+//! waited or was stopped ends with.
 
 use std::fs::File;
 use std::os::fd::AsFd;
 use std::os::unix::fs::FileTypeExt;
 use std::time::Duration;
 
-use evenkeel_core::engine::report::Snapshot;
+use evenkeel_core::engine::report::{Snapshot, WaitReason};
 use evenkeel_core::engine::ticket::Waiting;
 use evenkeel_core::spec::{Mib, Request, Untrusted, WallNs, format_mib};
 
 use crate::exit::Io;
 use crate::support::{holders_text, reason_text};
-use crate::text::{duration_text, label_text};
+use crate::text::{about_text, duration_text, label_text};
 
 /// What the first line adds when stdin is a pipe: the command writing it may hold the memory this
 /// run waits for and block until this run reads, and evenkeel cannot see the pipe's other end.
@@ -44,9 +46,10 @@ impl WaitingLine {
     }
 
     /// The line of a run asking `req` that has waited `waited` and was left waiting as `w`
-    /// says. Why it waits and the holders come from one snapshot, `snap`; a container request
-    /// with a hold live waits on neither the queue nor the holds, so its line gives neither. A
-    /// snapshot that failed, `None`, leaves them out. Every label passes through the escaper.
+    /// says. Why it waits, when it can expect to start and the holders come from one snapshot,
+    /// `snap`; under the memory rule a container request with a hold live waits on neither the
+    /// queue nor the holds, so its line gives neither. A snapshot that failed, `None`, leaves them
+    /// out. Every label passes through the escaper.
     pub fn render(
         &mut self,
         req: &Request,
@@ -59,16 +62,31 @@ impl WaitingLine {
         let now = snap.map_or(WallNs(0), |s| s.now.wall);
         let mut holds = snap.map_or(&[][..], |s| &s.holds[..]);
         let mut place = format!(": position {}", w.position);
-        if req.real_memory && !holds.is_empty() {
+        let slots = snap.is_some_and(|s| s.slots().is_some());
+        if req.real_memory && !slots && !holds.is_empty() {
             (place, holds) = (String::new(), &[]);
         }
+        let what = match w.reason {
+            WaitReason::LockHeld => {
+                let held = snap.and_then(|s| s.lock_holder(&req.locks));
+                let lock = held.map_or_else(|| req.locks.to_string(), |(lock, _)| lock.to_owned());
+                format!("the lock {lock}")
+            }
+            _ if slots => "a slot".to_owned(),
+            _ => format!("mem {}", format_mib(req.need)),
+        };
+        let me = i64::from(std::process::id());
+        let mine =
+            snap.and_then(|s| (s.tickets.iter()).find(|t| i64::from(t.name.id.pid.get()) == me));
+        let starts = mine.filter(|_| slots).and_then(|t| t.expected_wait);
+        let starts = starts.map(|d| format!("; starts within about {}", about_text(d)));
         let first = std::mem::replace(&mut self.first, false);
         let pipe = if first && self.pipe { PIPE_NOTE } else { "" };
         format!(
-            "evenkeel: waiting for mem {}{place} ({}){}{}{pipe}{}",
-            format_mib(req.need),
+            "evenkeel: waiting for {what}{place} ({}){}{}{}{pipe}{}",
             duration_text(waited),
             why.unwrap_or_default(),
+            starts.unwrap_or_default(),
             holders_text(holds, now),
             if first { ADVICE } else { "" },
         )

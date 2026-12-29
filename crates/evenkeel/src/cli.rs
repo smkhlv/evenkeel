@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use evenkeel_core::engine::cancel::TicketRef;
 use evenkeel_core::engine::order::Place;
+use evenkeel_core::needs::LOCK_WANT;
 use evenkeel_core::spec::{
-    HoldName, Label, LabelError, MAX_LABEL_BYTES, Mib, TicketId, parse_digits, parse_size,
+    HoldName, Label, LabelError, Locks, MAX_LABEL_BYTES, Mib, TicketId, parse_digits, parse_size,
 };
 use evenkeel_core::wire::names::TicketName;
 use lexopt::Arg::{Long, Short, Value};
@@ -50,6 +51,8 @@ pub struct RunOpts {
     pub mem: Option<Mib>,
     /// `--label`; an empty one is not given, and the run names itself.
     pub label: Option<Label>,
+    /// Every `--lock`.
+    pub locks: Locks,
     /// `--timeout`; 0 is no limit, as not given.
     pub timeout: Option<Duration>,
     pub on_timeout: OnTimeout,
@@ -184,19 +187,23 @@ commands:
   version  print the version and the protocol formats implemented";
 
 pub const RUN_USAGE: &str =
-    "usage: evenkeel run [--label L] [--mem SIZE] [--restart=yes|no] [--shadow] [--queued D]
-       [--timeout D] [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...";
+    "usage: evenkeel run [--label L] [--lock NAME]... [--mem SIZE] [--restart=yes|no] [--shadow]
+       [--queued D] [--timeout D] [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...";
 
 /// What `run --help` prints: the synopsis, then each option with its default.
 pub const RUN_HELP: &str =
-    "usage: evenkeel run [--label L] [--mem SIZE] [--restart=yes|no] [--shadow] [--queued D]
-       [--timeout D] [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...
+    "usage: evenkeel run [--label L] [--lock NAME]... [--mem SIZE] [--restart=yes|no] [--shadow]
+       [--queued D] [--timeout D] [--on-timeout run|fail] [--no-wait] [--strict] -- COMMAND...
 
-Runs COMMAND once the budget grants it the memory it needs.
+Runs COMMAND once the queue lets it start: with a slot free, or under the memory rule once the
+memory it needs is.
 
   --label L             a name for the request, shown by status and kept in the run log, so
                         never a secret; it names the request's entry in needs.toml (default
                         the command's shape and its repository, such as \"go test@proj\")
+  --lock NAME           something only one command may use at a time, such as phone, simulator or
+                        stack: the run waits until no other run holds it, and others may pass it
+                        meanwhile; it can be given several times
   --mem SIZE            memory the command needs, such as 3G or 768M, more than 0. Without it
                         the run takes the label's entry in needs.toml, beside the
                         configuration, else what the label's last 20 runs needed, else 1M
@@ -348,7 +355,8 @@ fn command(a: &mut Args) -> Result<Command, Stop> {
     let bad_stop = "stop takes one hold id (the id evenkeel status shows on a hold's line)";
     Ok(match name.to_str().unwrap_or_default() {
         "run" => {
-            let spec = "restart= mem= label= shadow queued= timeout= on-timeout= no-wait strict";
+            let spec =
+                "restart= mem= label= lock= shadow queued= timeout= on-timeout= no-wait strict";
             let g = a.given(RUN_USAGE, spec, true)?;
             if g.operands.is_empty() {
                 return Err(a.fail("no command given"));
@@ -359,6 +367,7 @@ fn command(a: &mut Args) -> Result<Command, Stop> {
                 queued: a.convert(&g, "queued", parse_duration, "want a duration, such as 90s")?,
                 mem: a.convert(&g, "mem", size, MEM)?,
                 label: a.label(&g)?.filter(|l| !l.as_bytes().is_empty()),
+                locks: a.locks(&g)?,
                 timeout: a
                     .convert(&g, "timeout", parse_duration, NEVER)?
                     .filter(|d| !d.is_zero()),
@@ -554,6 +563,17 @@ impl Args {
 
     fn fail(&self, msg: impl Into<String>) -> Stop {
         stop(Some(msg.into()), self.usage)
+    }
+
+    /// Every `--lock` given.
+    fn locks(&self, g: &Given) -> Result<Locks, Stop> {
+        let mut all = Locks::default();
+        for (_, v) in g.options.iter().filter(|(n, _)| n == "lock") {
+            let more = v.to_str().and_then(Locks::parse);
+            all = (more.and_then(|more| all.and(more)))
+                .ok_or_else(|| self.fail(format!("--lock {}: want {LOCK_WANT}", shown(v))))?;
+        }
+        Ok(all)
     }
 
     fn none(&self, g: &Given, msg: &str) -> Result<(), Stop> {
@@ -809,10 +829,10 @@ pub mod tests {
     }
 
     const COMMANDS: &str = r#"
-        run --restart=yes --mem 3G --label=a_b --shadow --queued 1m2.5s --timeout 1h30m --on-timeout run --no-wait --strict -- make -j8 => RunOpts { restart: Some(true), shadow: true, queued: Some(62.5s), mem: Some(Mib(3072)), label: Some(Label([97, 95, 98])), timeout: Some(5400s), on_timeout: Run, no_wait: true, strict: true, argv: ["make", "-j8"] }
-        run --restart no --label= --timeout=0 --on-timeout=fail true => RunOpts { restart: Some(false), shadow: false, queued: None, mem: None, label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["true"] }
-        run --restart=yes --restart=no --mem 1G make --mem 2G -- --json => RunOpts { restart: Some(false), shadow: false, queued: None, mem: Some(Mib(1024)), label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["make", "--mem", "2G", "--", "--json"] }
-        run -- --strict => RunOpts { restart: None, shadow: false, queued: None, mem: None, label: None, timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["--strict"] }
+        run --restart=yes --mem 3G --label=a_b --lock stack --lock=phone --shadow --queued 1m2.5s --timeout 1h30m --on-timeout run --no-wait --strict -- make -j8 => RunOpts { restart: Some(true), shadow: true, queued: Some(62.5s), mem: Some(Mib(3072)), label: Some(Label([97, 95, 98])), locks: Locks(["phone", "stack"]), timeout: Some(5400s), on_timeout: Run, no_wait: true, strict: true, argv: ["make", "-j8"] }
+        run --restart no --label= --timeout=0 --on-timeout=fail true => RunOpts { restart: Some(false), shadow: false, queued: None, mem: None, label: None, locks: Locks([]), timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["true"] }
+        run --restart=yes --restart=no --mem 1G make --mem 2G -- --json => RunOpts { restart: Some(false), shadow: false, queued: None, mem: Some(Mib(1024)), label: None, locks: Locks([]), timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["make", "--mem", "2G", "--", "--json"] }
+        run -- --strict => RunOpts { restart: None, shadow: false, queued: None, mem: None, label: None, locks: Locks([]), timeout: None, on_timeout: Fail, no_wait: false, strict: false, argv: ["--strict"] }
         status --json --docker => StatusOpts { json: true, docker: true }
         cancel -- @ => cancel @
         cancel --label b => cancel label=b
@@ -900,6 +920,9 @@ pub mod tests {
         memory --reserve 4G => invalid option '--reserve'
         mode observe => mode takes shadow or decide
         run --queued soon true => --queued soon: want a duration, such as 90s
+        run --lock Phone true => --lock Phone: want a name of a to z, 0 to 9, -, _ and ., such as phone, at most 4
+        run --lock= true => --lock : want a name of a to z, 0 to 9, -, _ and ., such as phone, at most 4
+        run --lock a,b,c --lock d,e true => --lock d,e: want a name of a to z, 0 to 9, -, _ and ., such as phone, at most 4
         stats --fit --json => --fit goes with no other option
         stats --fit --label b => --fit goes with no other option
         status extra => status: unexpected arguments

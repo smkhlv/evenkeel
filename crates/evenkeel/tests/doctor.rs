@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use evenkeel_core::errors::StateError;
-use evenkeel_core::spec::{HoldName, Label, Mib, Pid, WallNs};
+use evenkeel_core::spec::{HoldName, Label, Locks, Mib, Pid, WallNs};
 use evenkeel_core::store::Store;
 use evenkeel_core::wire::bodies::{Hold, Ticket};
 
@@ -329,6 +329,9 @@ fn a_reset_refuses_what_is_live_and_removes_nothing() {
         need,
         created_ns,
         restart,
+        typical_s: 0,
+        light: false,
+        locks: Locks::default(),
     };
     let ticket = ok(st.publish_ticket(&t, 1));
     s.write("admit.lock", r#"{"pid":7,"entered_ns":1}"#);

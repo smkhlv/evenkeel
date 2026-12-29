@@ -130,7 +130,7 @@ pub(crate) mod tests {
     use crate::engine::order::Place;
     use crate::engine::ticket::Ticket;
     use crate::engine::ticket::tests::{at, engine, step};
-    use crate::spec::{Mib, Request};
+    use crate::spec::{Locks, Mib, Request};
     use crate::store::policy::tests::{Scratch, ok};
     use crate::store::section::tests::{WAIT, entered};
     use crate::wire::files::Format;
@@ -145,6 +145,8 @@ pub(crate) mod tests {
             real_memory: false,
             typical_s: 0,
             arrival: None,
+            light: false,
+            locks: Locks::default(),
         };
         go(e.enqueue(&req, &mut || at(ms), WAIT))
     }
@@ -224,12 +226,13 @@ pub(crate) mod tests {
     fn a_cancel_by_label_that_finds_none_creates_nothing() {
         use std::os::unix::fs::DirBuilderExt;
         let s = Scratch::new();
+        // Taken before the directory exists, the paths come without a configuration.
+        let paths = crate::engine::tests::paths_in(&s);
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(s.state())
             .unwrap();
         let store = ok(crate::store::Store::open_read_only(&s.state())).unwrap();
-        let paths = crate::engine::tests::paths_in(&s);
         let e = Engine { store, paths };
         let x = TicketRef::Label(Label::new(b"x".to_vec()).unwrap());
         let r = e.cancel(x, at(0), WAIT).err().map(|r| r.text());

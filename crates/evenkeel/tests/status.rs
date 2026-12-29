@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use evenkeel_core::errors::StateError;
-use evenkeel_core::spec::{HoldName, Label, Mib, Pid, WallNs};
+use evenkeel_core::spec::{HoldName, Label, Locks, Mib, Pid, WallNs};
 use evenkeel_core::store::Store;
 use evenkeel_core::store::layout::Entry;
 use evenkeel_core::store::settings::Change;
@@ -33,6 +33,7 @@ fn run(state: &Path, args: &[&str], env: &[(&str, &Path)], stdout: Stdio) -> (i3
         .args(args)
         .env("EVENKEEL_STATE_DIR", state);
     cmd.env("EVENKEEL_TESTHOOK_HEADROOM_MIB", "8192")
+        .env("EVENKEEL_TESTHOOK_MEMORY_RULE", "1")
         .envs(env.iter().copied());
     let mut child = cmd.stdout(stdout).stderr(Stdio::piped()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -64,7 +65,7 @@ schema int  state_dir string  format int  format_understood bool  format_error s
 reconciled_ns int  config_error string  degraded object|null
 degraded.reason string  degraded.first_ns int  degraded.count int  degraded.malformed bool
 section object  section.holder object|null  section.holder.pid int
-section.holder.held_for_s number  mem object|null  mem.reserved_mib int  mem.free_mib int
+section.holder.held_for_s number  run_mode string  rule string  mem object|null  mem.reserved_mib int  mem.free_mib int
 mem.machine_mib int  mem.reserve_mib int  mem.reserve_pct int  mem.headroom_mib int
 mem.room_mib int  mem.admits_mib int  mem.outside_mib int  mem.outside_pct int  cpus int  machine string  watch object
 watch.level string  watch.protecting bool  watch.reason string  watch.next_victim string
@@ -74,11 +75,12 @@ holds[].pid int  holds[].start_ns int  holds[].held_for_s number  holds[].arriva
 holds[].need_mib int  holds[].asked_mib int  holds[].trimmed bool  holds[].target_mib int
 holds[].forced bool  holds[].quiet bool  holds[].no_stop bool  holds[].footprint_mib int
 holds[].stops int  holds[].owner_exited bool  holds[].container bool  holds[].no_cpu_s int
-holds[].typical_s int  holds[].left_s int|null  holds[].stoppable bool  tickets array
+holds[].typical_s int  holds[].left_s int|null  holds[].stoppable bool
+holds[].light bool  holds[].locks array  tickets array
 tickets[] object  tickets[].name string  tickets[].id string  tickets[].label string
 tickets[].pid int  tickets[].need_mib int  tickets[].created_ns int  tickets[].waited_s number
-tickets[].position int  tickets[].state string  tickets[].expected_wait_s int|null
-tickets[].quiet bool  tickets[].no_stop bool  cancel_requests array  cancel_requests[] string
+tickets[].position int  tickets[].state string  tickets[].typical_s int  tickets[].expected_wait_s int|null
+tickets[].quiet bool  tickets[].no_stop bool  tickets[].light bool  tickets[].locks array  cancel_requests array  cancel_requests[] string
 start_requests array  start_requests[] object  start_requests[].ticket string
 start_requests[].age_s number  start_requests[].unanswered bool  head string|null
 ignored object  ignored.queue int  ignored.holds int  ignored.cancel int  ignored.start int
@@ -153,6 +155,9 @@ fn busy<T>(state: &Path, read: impl FnOnce() -> T) -> T {
             need,
             created_ns,
             restart,
+            typical_s: 0,
+            light: false,
+            locks: Locks::default(),
         };
         ok(st.publish_ticket(&t, key))
     };

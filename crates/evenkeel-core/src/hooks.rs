@@ -52,6 +52,9 @@ hooks! {
     pub fn docker_socket() -> Option<PathBuf> = imp::hooks().docker_socket.clone();
     /// The getent substitutes, when either is set.
     pub fn getent() -> Option<GetentHook> = imp::hooks().getent.clone();
+    /// The memory rule replaces two slots where the configuration names no rule: the base's own
+    /// tests are about it.
+    pub fn memory_rule() -> bool = imp::hooks().memory_rule;
     /// Panics when `site` is the one the environment names.
     pub fn panic_at(site: &'static str) = imp::hooks().panic_at(site);
 }
@@ -73,6 +76,7 @@ hooks! {
 /// - `EVENKEEL_TESTHOOK_DOCKER_SOCKET`: the one Docker socket a run under a state directory
 ///   override may read.
 /// - `EVENKEEL_TESTHOOK_GETENT`, `EVENKEEL_TESTHOOK_PASSWD_MISS`: the getent substitutes.
+/// - `EVENKEEL_TESTHOOK_MEMORY_RULE`: set, the memory rule is the configuration's default.
 /// - `EVENKEEL_TESTHOOK_PANIC`: the site at which `panic_at` panics.
 #[cfg(feature = "testhooks")]
 mod imp {
@@ -109,6 +113,7 @@ mod imp {
         headroom: Option<OsString>,
         pub(super) docker_socket: Option<PathBuf>,
         pub(super) getent: Option<GetentHook>,
+        pub(super) memory_rule: bool,
         panic: Option<OsString>,
         offset_file: FileCache<i64>,
         readings_file: FileCache<HashMap<Vec<u8>, i64>>,
@@ -130,6 +135,7 @@ mod imp {
                     getent,
                     passwd_miss,
                 }),
+                memory_rule: var("EVENKEEL_TESTHOOK_MEMORY_RULE").is_some(),
                 panic: var("EVENKEEL_TESTHOOK_PANIC"),
                 offset_file: FileCache(Mutex::new(None)),
                 readings_file: FileCache(Mutex::new(None)),

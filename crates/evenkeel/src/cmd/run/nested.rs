@@ -8,7 +8,7 @@ use std::os::fd::OwnedFd;
 use evenkeel_core::config::paths::env_value;
 use evenkeel_core::engine::env::TELEMETRY;
 use evenkeel_core::engine::nested::Nested;
-use evenkeel_core::spec::{Mib, Request, format_mib};
+use evenkeel_core::spec::{HoldName, Locks, Mib, Request, format_mib};
 use evenkeel_core::store::Store;
 
 use super::child::Launch;
@@ -20,7 +20,8 @@ use crate::text::escaped;
 /// runs outside the budget, which a notice says, as `nested` decided: it takes no ticket and
 /// writes nothing in the state directory `store` but its events, when its parent's run records
 /// them, and the command of `launch` gets the environment `inherited` unchanged and the parent's
-/// descriptor, which the run kept, at 3.
+/// descriptor, which the run kept, at 3. It takes no lock either: a notice names those it asks for
+/// that its parent does not hold.
 pub fn pass_through(
     io: &mut Io,
     launch: &mut Launch<'_>,
@@ -42,6 +43,9 @@ pub fn pass_through(
             return status;
         }
     }
+    if let Some(Err(status)) = untaken(store, parent, &req.locks).map(|l| io.err(&l)) {
+        return status;
+    }
     let on = env_value(inherited, TELEMETRY).is_some_and(|v| v == "1");
     let mut rec = store.map(|s| Record::new(s, &req.label, on));
     if let Some(r) = &mut rec {
@@ -60,6 +64,28 @@ pub fn pass_through(
         r.ended(io, &e, of);
     }
     e.status
+}
+
+/// What a run inside the run of `parent` says of the `locks` it asks for that its parent's hold does
+/// not name; nothing when there is none.
+fn untaken(store: Option<&Store>, parent: Option<&HoldName>, locks: &Locks) -> Option<String> {
+    if locks.is_empty() {
+        return None;
+    }
+    let live = store.and_then(|s| s.live_holds_unlocked().ok());
+    let body = live
+        .into_iter()
+        .flatten()
+        .filter(|h| Some(&h.name) == parent);
+    let held = body.filter_map(|h| h.body).map(|b| b.locks).next();
+    let held = held.unwrap_or_default();
+    let untaken = locks.beyond(&held);
+    let first = untaken.first()?;
+    let (names, s) = (untaken.join(", "), if untaken.len() > 1 { "s" } else { "" });
+    Some(format!(
+        "evenkeel: lock{s} {names} not taken: a run inside another run takes none; \
+         give --lock {first} to the outer run"
+    ))
 }
 
 /// Closes the inherited hold descriptor `fd` of a run that is not a pass-through when it is a

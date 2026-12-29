@@ -110,6 +110,64 @@ impl Label {
     }
 }
 
+/// The most locks one run asks for.
+pub const MAX_LOCKS: usize = 4;
+/// The longest name of a lock, in bytes.
+pub const MAX_LOCK_BYTES: usize = 32;
+
+/// The named locks of a run (PROTOCOL.md section 12.7), such as `phone`: one run at a time holds
+/// each. They are in the order of their names, each once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Locks(Vec<String>);
+
+impl Locks {
+    /// The locks of `names`, commas between them. `None` for a name that is not 1 to 32 bytes of
+    /// `a` to `z`, `0` to `9`, `-`, `_` and `.`, and for more than [`MAX_LOCKS`].
+    pub fn parse(names: &str) -> Option<Locks> {
+        let named = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b);
+        let sound = |n: &&str| (1..=MAX_LOCK_BYTES).contains(&n.len()) && n.bytes().all(named);
+        let names: Option<Vec<String>> = (names.split(','))
+            .map(|n| Some(n).filter(sound).map(str::to_owned))
+            .collect();
+        Locks::default().and(Locks(names?))
+    }
+
+    /// These locks and `more`; `None` for more than [`MAX_LOCKS`].
+    pub fn and(mut self, more: Locks) -> Option<Locks> {
+        self.0.extend(more.0);
+        self.0.sort_unstable();
+        self.0.dedup();
+        (self.0.len() <= MAX_LOCKS).then_some(self)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
+
+    /// The locks that are not among `other`.
+    pub fn beyond(&self, other: &Locks) -> Vec<&str> {
+        let mine = self.0.iter().filter(|n| !other.0.contains(n));
+        mine.map(String::as_str).collect()
+    }
+
+    /// The first lock that is among `other` too.
+    pub fn shared(&self, other: &Locks) -> Option<&str> {
+        let both = self.0.iter().find(|n| other.0.contains(n));
+        both.map(String::as_str)
+    }
+}
+
+impl std::fmt::Display for Locks {
+    /// The names with a comma between, as [`Locks::parse`] reads them.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.join(","))
+    }
+}
+
 /// A ticket's identity: the first three fields of its name (PROTOCOL.md section 7.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TicketId {
@@ -170,6 +228,10 @@ pub struct Request {
     pub real_memory: bool,
     /// The label's typical run time in whole seconds; 0 is unknown, which never passes.
     pub typical_s: u64,
+    /// Under the slots rule it takes no slot and waits behind no one (PROTOCOL.md section 12.6).
+    pub light: bool,
+    /// What it holds alone while it runs (PROTOCOL.md section 12.7).
+    pub locks: Locks,
     /// A stopped command's first arrival, which keeps its place; `None` arrives at its enqueue.
     pub arrival: Option<WallNs>,
 }

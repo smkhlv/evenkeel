@@ -67,13 +67,15 @@ impl Scratch {
         Store::open(&self.state()).ok().unwrap()
     }
 
-    /// The environment of a run on this directory: the test's, with no evenkeel context.
+    /// The environment of a run on this directory: the test's, with no evenkeel context, and the
+    /// memory rule where its configuration names none, which the base's tests are about.
     pub fn env(&self) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(n, _)| !n.as_bytes().starts_with(b"EVENKEEL_"))
             .collect();
         env.push(("EVENKEEL_STATE_DIR".into(), self.state().into()));
         env.push(("EVENKEEL_TESTHOOK_DIR".into(), self.0.join("hooks").into()));
+        env.push(("EVENKEEL_TESTHOOK_MEMORY_RULE".into(), "1".into()));
         env
     }
 

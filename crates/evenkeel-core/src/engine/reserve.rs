@@ -87,7 +87,7 @@ pub fn expected_wait(
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
-    use crate::spec::{HoldName, Label, Ns, Pid};
+    use crate::spec::{HoldName, Label, Locks, Ns, Pid};
 
     const S: i64 = 1_000_000_000;
     /// The machine of the engine tests: its cold start need is 426 MiB.
@@ -123,6 +123,8 @@ pub(crate) mod tests {
             target: None,
             forced: false,
             daemons: Vec::new(),
+            light: false,
+            locks: Locks::default(),
         };
         f(&mut b);
         LiveHold {

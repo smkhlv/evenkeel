@@ -91,7 +91,7 @@ fn a_waiter_that_watched_the_head_long_enough_goes_out_of_turn() {
     let (d, _) = decide(&at(4), &observer(2, 512, 5), watch(4));
     assert_eq!(d, wait, "watched 4 s");
     let unread = Observer {
-        pressure_normal: None,
+        pressure: None,
         ..observer(2, 512, 5)
     };
     assert_eq!(decide(&at(6), &unread, watch(6)).0, wait, "pressure unread");

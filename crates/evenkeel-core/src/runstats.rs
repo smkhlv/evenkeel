@@ -17,6 +17,14 @@ const WINDOW_RUNS: usize = 20;
 const SUSTAIN_CAP: Kib = Kib(1 << 20);
 /// How many runs of a window must report their CPU time before the label has a typical one.
 const MIN_CPU_RUNS: usize = 10;
+/// How many counted runs a label needs before its next one can be light.
+const MIN_LIGHT_RUNS: usize = 5;
+/// A short run: over within so many seconds, and at most so large at its peak.
+pub const SHORT_S: f64 = 30.0;
+const SHORT_PEAK: Mib = Mib(2048);
+/// A small run, whatever its length: at most so many cores busy on average, and so large.
+const SMALL_CORES: f64 = 1.0;
+const SMALL_PEAK: Mib = Mib(1024);
 
 /// One label's counted runs: labelled, not run outside the budget, not stopped.
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +107,23 @@ pub fn follows_use(stats: &LabelStats) -> bool {
 pub fn typical_s(stats: &LabelStats) -> Option<u64> {
     let ran = sorted(stats.window.iter().map(|r| r.ran_s));
     p90(&ran).map(|s| whole_up(s).max(1))
+}
+
+/// Whether the label's next run is light (PROTOCOL.md section 12.6), judged by the 90th percentile of
+/// each figure over its window, the largest of ten or fewer: a short one, or with `small` one
+/// that uses little of the machine however long it takes. A label with few counted runs, or none
+/// that measured its memory, is not known, and unknown is not light.
+pub fn light(stats: &LabelStats, small: bool) -> bool {
+    let Some(peak) = peak_need_of(stats).filter(|_| stats.window.len() >= MIN_LIGHT_RUNS) else {
+        return false;
+    };
+    let within = |figures: Vec<f64>, most: f64| p90(&figures).is_some_and(|f| f <= most);
+    let ran = sorted(stats.window.iter().map(|r| r.ran_s));
+    let cores = |r: &RunRecord| Some(r.ctx.cpu_s? / r.ran_s.max(1.0));
+    let busy = sorted(stats.window.iter().filter_map(cores));
+    let every = busy.len() == stats.window.len();
+    (peak <= SHORT_PEAK && within(ran, SHORT_S))
+        || (small && every && peak <= SMALL_PEAK && within(busy, SMALL_CORES))
 }
 
 /// The typical CPU time: the median of `user_s + sys_s` over the window's runs that report both;
@@ -233,6 +258,111 @@ mod tests {
         let mut all = summarize(runs);
         assert_eq!(all.len(), 1, "{all:?}");
         all.remove(0)
+    }
+
+    /// What is light: a label with at least five counted runs, nine of ten of them over within 30 s
+    /// and 2 GiB, or with `small` within a core and 1 GiB however long; one long run among eleven
+    /// is not enough to be heavy, two are. A run that measured no memory or no CPU time is not known.
+    /// Mutations: ask for four runs; judge by the median; take an unmeasured run for a small one.
+    #[test]
+    fn what_is_light() {
+        let of = |n: i64, f: fn(i64, &mut RunRecord)| {
+            win((0..n)
+                .map(|i| {
+                    at(i, |r| {
+                        (r.mem_peak_kib, r.ctx.cpu_s) = (gib(0.5), Some(5.0));
+                        f(i, r);
+                    })
+                })
+                .collect())
+        };
+        let long = |r: &mut RunRecord, cpu: f64| (r.ran_s, r.ctx.cpu_s) = (600.0, Some(cpu));
+        let rows: [(&str, LabelStats, bool, bool); 10] = [
+            ("short", of(5, |_, _| {}), true, true),
+            ("four runs", of(4, |_, _| {}), false, false),
+            (
+                "exactly the bounds",
+                of(5, |_, r| (r.ran_s, r.mem_peak_kib) = (30.0, gib(2.0))),
+                true,
+                true,
+            ),
+            (
+                "short and large",
+                of(5, |_, r| r.mem_peak_kib = gib(2.1)),
+                false,
+                false,
+            ),
+            (
+                "one of eleven long",
+                of(11, |i, r| {
+                    if i == 3 {
+                        r.ran_s = 600.0
+                    }
+                }),
+                true,
+                true,
+            ),
+            (
+                "two of eleven long",
+                of(11, |i, r| {
+                    if i > 8 {
+                        r.ran_s = 600.0
+                    }
+                }),
+                false,
+                true,
+            ),
+            (
+                "long, a core",
+                win((0..5)
+                    .map(|i| {
+                        at(i, |r| {
+                            r.mem_peak_kib = gib(1.0);
+                            long(r, 600.0)
+                        })
+                    })
+                    .collect()),
+                false,
+                true,
+            ),
+            (
+                "long, two cores",
+                win((0..5)
+                    .map(|i| {
+                        at(i, |r| {
+                            r.mem_peak_kib = gib(1.0);
+                            long(r, 1200.0)
+                        })
+                    })
+                    .collect()),
+                false,
+                false,
+            ),
+            (
+                "long, no CPU time",
+                of(5, |i, r| {
+                    r.ran_s = 600.0;
+                    if i == 0 {
+                        r.ctx.cpu_s = None
+                    }
+                }),
+                false,
+                false,
+            ),
+            (
+                "no memory",
+                of(5, |_, r| r.mem_peak_kib = None),
+                false,
+                false,
+            ),
+        ];
+        for (name, stats, plain, small) in rows {
+            assert_eq!(
+                (light(&stats, false), light(&stats, true)),
+                (plain, small),
+                "{name}"
+            );
+        }
     }
 
     /// The window is the last 20 counted runs of a label by time, whatever order the log has them

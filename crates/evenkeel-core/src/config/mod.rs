@@ -10,9 +10,11 @@
 
 pub mod file;
 pub mod paths;
+pub mod rule;
 
 pub use file::{Config, Machine, Mode, Settings, machine, read};
 pub use paths::{Paths, paths};
+pub use rule::{Rule, Slots};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]

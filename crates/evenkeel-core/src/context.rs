@@ -10,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use evenkeel_sys::fs::{OpenHow, write_once};
 use serde::{Deserialize, Serialize};
 
+use crate::spec::Locks;
 use crate::store::Store;
 use crate::store::layout::Entry;
 use crate::store::policy::FILE_MODE;
@@ -59,6 +60,11 @@ pub struct Context {
     pub swapins: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub busy: Option<f64>,
+    /// The queue counted it as light, and the locks it asked for, as its hold names them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub light: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locks: Option<String>,
     /// For a run in shadow, what the queue would have done at its start: `start`, or why it would
     /// have kept it waiting.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,6 +82,7 @@ impl Context {
         self.busy = known(self.busy, 1.0);
         self.daemon_peak_kib = self.daemon_peak_kib.filter(|k| *k <= 1 << 40);
         self.would = self.would.filter(|w| w.len() <= MAX_WOULD);
+        self.locks = self.locks.filter(|l| Locks::parse(l).is_some());
         self
     }
 

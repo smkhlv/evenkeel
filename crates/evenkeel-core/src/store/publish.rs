@@ -281,7 +281,7 @@ impl Store {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 pub(crate) mod tests {
     use super::*;
-    use crate::spec::{Label, Mib, WallNs};
+    use crate::spec::{Label, Locks, Mib, WallNs};
     use crate::store::policy::is_tmp_name;
     use crate::store::policy::tests::{Scratch, ok, open, state_error};
     use std::cell::Cell;
@@ -293,6 +293,9 @@ pub(crate) mod tests {
             need: Mib(need),
             created_ns: WallNs(1_791_720_000_000_000_000),
             restart: false,
+            typical_s: 0,
+            light: false,
+            locks: Locks::default(),
         }
     }
 

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use evenkeel_sys::fs::{Dir, Kind, OpenHow};
 
-use crate::config::Paths;
+use crate::config::{Paths, Rule};
 use crate::errors::{Op, StateError};
 use crate::memsample;
 use crate::spec::Mib;
@@ -28,6 +28,8 @@ pub struct Config {
     /// that the conformance suite's rooms do not depend on the host's memory.
     #[cfg(feature = "testhooks")]
     pub test_reserve: Option<Mib>,
+    /// `[queue]`: what lets a run start beside others.
+    pub rule: Rule,
     /// `[watch] mode`.
     pub mode: Mode,
     /// `[telemetry] enabled`: record the wait of every run and a sample of the machine.
@@ -98,8 +100,8 @@ pub struct Machine {
 /// The real file is read through symbolic links with no owner or mode check; under the override
 /// it is an entry of the state directory and is checked as one. A path that is not a regular file
 /// (a directory, a FIFO, a device) is an invalid configuration, found without waiting on it.
-/// Every table and key but those of `Config` is ignored; `[watch]`, when present, must be a
-/// table, as must `[memory]` in a test build. The bytes this thread parsed last are not parsed again.
+/// Every table and key but those of `Config` is ignored; `[queue]` and `[watch]`, when present,
+/// must be tables, as must `[memory]` in a test build. The bytes this thread parsed last are not parsed again.
 pub fn read(paths: &Paths) -> Result<Config, StateError> {
     let path = &paths.config_file;
     let invalid = |detail| StateError::Config {
@@ -240,6 +242,9 @@ fn parse(data: &[u8]) -> Result<Config, String> {
     #[cfg(feature = "testhooks")]
     if let Some(v) = table(&raw, "memory")?.and_then(|t| t.get("reserve")) {
         c.test_reserve = Some(reserve(v).map_err(|e| format!("[memory] {e}"))?);
+    }
+    if let Some(queue) = table(&raw, "queue")? {
+        c.rule = Rule::parse(queue)?;
     }
     if let Some(v) = table(&raw, "watch")?.and_then(|t| t.get("mode")) {
         c.mode = (v.as_str().and_then(Mode::named))

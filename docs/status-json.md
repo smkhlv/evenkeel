@@ -23,6 +23,10 @@ escape one before printing it to a terminal.
 | `config_error` | string | set when the configuration or the machine's memory could not be read, otherwise empty |
 | `degraded` | object or null | the degraded-mode record; null when none is recorded |
 | `section` | object | the admission section |
+| `run_mode` | string | who decides when this machine's runs start: `decide`, the queue, or `shadow`, nobody (`evenkeel mode`) |
+| `rule` | string | what lets a run start beside others: `slots` or `memory` (`[queue] rule` in the configuration) |
+| `slots` | int | under the slots rule, how many heavy runs go on at once; absent under the memory rule |
+| `slots_taken` | int | present with `slots`: how many of them the live holds take; above `slots` when runs started out of turn or the configuration changed |
 | `mem` | object or null | the memory budget; null when the configuration or the machine's free memory cannot be read |
 | `cpus` | int | the logical CPUs available to this `evenkeel status`: on Linux those of its CPU affinity mask, or fewer under a cgroup's CPU quota; absent when they cannot be read. Information only: admission counts memory, not CPUs |
 | `machine` | string | this machine's short name: the letters and digits (ASCII) of its host name up to the first dot, the first 12, in upper case. On a Mac the host name is its LocalHostName, not `hostname`. Absent when it cannot be read or nothing is left. Information only |
@@ -114,7 +118,8 @@ telemetry's `waiting` line sees that line clamp its own `room_mib` at 0.
 `admits_mib` is the largest need a new request, a container request excepted, would be admitted
 with now: the room clamped at 0, and 0 while a live ticket waits in the queue, a quiet hold is
 live, or a hold is live and a sample of the last 6 s is at `yellow` or above. With no hold live the
-head starts whatever its need, so evenkeel may admit more.
+head starts whatever its need, so evenkeel may admit more. Under the slots rule a need holds nothing
+back: it is `machine_mib` with a slot free and no one ahead, else 0.
 
 | key | type | meaning |
 |---|---|---|
@@ -170,6 +175,8 @@ The watchdog, from the newest shared sample.
 | `typical_s` | int | the label's typical run time; 0 when unknown |
 | `left_s` | int or null | what remains of `typical_s`, never below 0; null when `typical_s` is 0 |
 | `stoppable` | bool | where a reader may offer to stop the run |
+| `light` | bool | the run takes no slot ([`PROTOCOL.md` section 12.6](../PROTOCOL.md#126-the-slots-rule)); always false under the memory rule |
+| `locks` | array of string | the locks it holds, in the order of their names; let go of when its command ends |
 
 `left_s` of 0 on a hold that is still live means it has outlived its typical run time.
 
@@ -218,11 +225,17 @@ signal, and refuses (exit 75) when it cannot read it.
 | `waited_s` | number | how long it has waited |
 | `position` | int | 1 is the head; 0 for a dead ticket |
 | `state` | string | `waiting` or `dead` |
-| `expected_wait_s` | int or null | the first live ticket's expected wait, see below |
+| `typical_s` | int | the label's typical run time; 0 when unknown |
+| `expected_wait_s` | int or null | under the slots rule each live ticket's expected wait, under the memory rule the first one's, see below |
 | `quiet` | bool | marked with `evenkeel quiet`; the window opens once it is admitted |
 | `no_stop` | bool | marked with `evenkeel no-stop`; it acts once it is admitted |
+| `light` | bool | the run will take no slot, and waits for no one but a quiet job and its locks |
+| `locks` | array of string | the locks it asks for, in the order of their names |
 
-`expected_wait_s` is the head's expected wait `W` of the passing rule, the rule by which a waiter
+Under the slots rule `expected_wait_s` is when the ticket can expect to start if every run, those
+ahead of it included, takes its typical time; null where one of them has none, and for a dead ticket.
+
+Under the memory rule `expected_wait_s` is the head's expected wait `W` of the passing rule, the rule by which a waiter
 with a typical run time may start ahead of the head when it is expected to end within `W`
 ([`PROTOCOL.md` section 10.3](../PROTOCOL.md#103-waiting-and-election)). The same rule also lets
 one waiter at a time go out of turn while the head does not fit, whatever `W` is: that bound is the

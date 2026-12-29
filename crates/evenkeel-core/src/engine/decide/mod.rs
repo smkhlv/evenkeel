@@ -5,12 +5,14 @@
 //! pressure and the calm a restart still needs.
 
 mod history;
+pub mod slots;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::time::Duration;
 
+use crate::config::Rule;
 use crate::engine::confirm::Confirm;
 use crate::engine::gate::Gate;
 use crate::engine::report::{Snapshot, TicketView, WaitReason};
@@ -44,9 +46,9 @@ pub struct Observer {
     pub confirm: Confirm,
     /// The level gate's answer for this request's path (section 12.4).
     pub gate: Gate,
-    /// Whether the kernel's memory pressure level is normal; `None` where it cannot be read or
-    /// does not exist (Linux), which going out of turn reads as not normal.
-    pub pressure_normal: Option<bool>,
+    /// The kernel's memory pressure level (macOS: 1 normal, 2 warning, 4 critical); `None` where
+    /// it cannot be read or does not exist (Linux), which going out of turn reads as not normal.
+    pub pressure: Option<u32>,
     /// The calm a restart still needs at the clock's wall time (`gate::calm_left`): the floor of a
     /// restart head's expected wait.
     pub calm_left: Duration,
@@ -69,6 +71,8 @@ pub enum How {
     Forced,
     /// A container request with a hold live.
     Container,
+    /// A light run under the slots rule, which waits for no one.
+    Light,
 }
 
 /// What one decision found. An admission and a wait carry the head's expected wait `W` when the
@@ -87,12 +91,13 @@ pub enum Decision {
 ///   forced, which takes step 7 alone (section 13.4);
 /// - outside the section, the election (section 10.3): a pass over the tickets ahead from the
 ///   nearest, up to the first live one that is not STALLED, and the front window. A waiter behind
-///   a live ticket without a typical run time, and no container request, waits behind it. Any
-///   other waiter enters the section and decides again there; what this call returns for it is
-///   the attempt on this snapshot, and changes nothing of the history beyond the election;
+///   a live ticket that may not pass it (`may_pass`) waits behind it. Any other waiter enters the
+///   section and decides again there; what this call returns for it is the attempt on this
+///   snapshot, and changes nothing of the history beyond the election;
 /// - inside the section, the attempt, which starts no pass; an absence since the election does not
 ///   count as time watched;
-/// - step 1c: a quiet hold holds every request back;
+/// - step 1c: a quiet hold holds every request back, and a held lock every request for it;
+/// - under the slots rule, the rest is `slots::attempt`'s, once a slot is free or the run is light;
 /// - steps 2 to 4: with a hold live and the headroom known, a request over the room waits; a
 ///   container request's room leaves the holds out; with none, a headroom known and below the
 ///   reserve holds the idle start back (step 4);
@@ -117,11 +122,23 @@ pub fn decide(snap: &Snapshot, me: &Observer, mut history: History) -> (Decision
         return (d, history);
     }
     let head = elect(snap, ahead, &mut history, &mut |_, _| {});
-    if !head && me.request.typical_s == 0 && !me.request.real_memory {
+    if !head && !may_pass(snap, &me.request, ahead) {
         return (Decision::Wait(WaitReason::BehindTicket, None), history);
     }
     let d = attempt(snap, me, ahead, &mut history.clone());
     (d, history)
+}
+
+/// Whether a waiter asking `req` that is not the head may start before the tickets `ahead`, so that
+/// it is worth an attempt inside the section. Under the memory rule it needs a typical run time or
+/// is a container request, under the slots rule it is light; under either, a ticket ahead may
+/// stand aside for a held lock, or because it is light itself.
+fn may_pass(snap: &Snapshot, req: &Request, ahead: &[TicketView]) -> bool {
+    let alone = match snap.rule {
+        Rule::Memory => req.typical_s > 0 || req.real_memory,
+        Rule::Slots(_) => req.light,
+    };
+    alone || ahead.iter().any(|t| t.light || !t.locks.is_empty())
 }
 
 /// What the decision for `me` on `snap` after `history` reads of the tickets beyond their names:
@@ -137,7 +154,7 @@ pub(crate) fn reads(
     let (ahead, mut h, mut out) = (ahead(snap, me), history.clone(), Vec::new());
     let mut read = |i, live| out.push((i, live));
     match in_section {
-        true => _ = reelect(ahead, &mut h, snap.now.mono, &mut read),
+        true => _ = reelect(snap, ahead, &mut h, &mut read),
         false => _ = elect(snap, ahead, &mut h, &mut read),
     }
     out
@@ -191,13 +208,20 @@ fn elect(
 }
 
 /// Steps 1c to 4 of an attempt, the idle rule's wait included, which read neither the tickets nor
-/// the watch state: why a quiet hold, a room known and too short with a hold live, or with none a
-/// known headroom below the reserve, holds `req` back.
+/// the watch state: why a quiet hold, a held lock, under the slots rule every slot taken, or under
+/// the memory rule a room known and too short with a hold live, or with none a known headroom
+/// below the reserve, holds `req` back.
 pub fn held_back(snap: &Snapshot, req: &Request) -> Option<WaitReason> {
     let mem = snap.mem.as_ref();
     let room = mem.and_then(|m| m.room_for(req.real_memory));
     if quiet_live(snap) {
         return Some(WaitReason::Quiet);
+    }
+    if slots::held_lock(&snap.live, &req.locks).is_some() {
+        return Some(WaitReason::LockHeld);
+    }
+    if let Rule::Slots(s) = snap.rule {
+        return slots::held_back(s, snap, req.light);
     }
     let short = if snap.live.is_empty() {
         mem.and_then(|m| m.real_room).is_some_and(|r| r < 0)
@@ -211,8 +235,15 @@ pub fn held_back(snap: &Snapshot, req: &Request) -> Option<WaitReason> {
 /// `snap`: the room, never below 0, and 0 while a live ticket waits ahead of it (a peer's proxy
 /// too), a quiet hold is live (step 1c), or a hold is live and a fresh sample's level holds every
 /// start (`gate::machine_gate`). `None` with the room unknown. With no hold live the idle rule
-/// starts the head whatever its need, so this may be less than an admission takes.
+/// starts the head whatever its need, so this may be less than an admission takes. Under the slots
+/// rule a need holds nothing back: the machine's memory with a slot free and no one ahead, else 0.
 pub fn admits(snap: &Snapshot) -> Option<i64> {
+    if let Rule::Slots(s) = snap.rule {
+        let held = (snap.tickets.iter()).any(|t| t.position != 0 && !slots::aside(snap, t));
+        let free = !held && !quiet_live(snap) && slots::held_back(s, snap, false).is_none();
+        let total = i64::try_from(snap.mem.as_ref()?.total.0).unwrap_or(i64::MAX);
+        return Some(if free { total } else { 0 });
+    }
     let room = snap.mem.as_ref()?.room?;
     let level = snap.watch.fresh && snap.watch.level.holds_starts();
     let held = (snap.tickets.iter().any(|t| t.position != 0))
@@ -234,6 +265,9 @@ fn attempt(snap: &Snapshot, me: &Observer, ahead: &[TicketView], h: &mut History
     if let Some(why) = held_back(snap, req) {
         return Decision::Wait(why, None);
     }
+    if let Rule::Slots(s) = snap.rule {
+        return slots::attempt(s, snap, me, ahead, h);
+    }
     let mut how = match (idle, req.real_memory) {
         (true, _) => How::Idle,
         (false, true) => How::Container,
@@ -241,7 +275,7 @@ fn attempt(snap: &Snapshot, me: &Observer, ahead: &[TicketView], h: &mut History
     };
     let mut w = None;
     if (idle || !req.real_memory)
-        && let Some(head) = reelect(ahead, h, snap.now.mono, &mut |_, _| {})
+        && let Some(head) = reelect(snap, ahead, h, &mut |_, _| {})
     {
         let pass;
         (pass, w) = passes(snap, me, head, room, h);
@@ -265,26 +299,27 @@ pub(crate) fn over(need: u64, room: i64) -> bool {
 }
 
 /// The re-election: the first ticket `ahead`, from the front, that is neither dead nor STALLED
-/// for this observer at `now`, observing each live one it has seen before; one it has never
-/// observed, such as one published after its election, counts as live. The observer's absence
-/// since its election is left out first. `read` hears of each ticket it reads.
+/// for this observer at the clock of `snap`, and does not stand aside (`slots::aside`), observing
+/// each live one it has seen before; one it has never observed, such as one published after its
+/// election, counts as live. The observer's absence since its election is left out first. `read`
+/// hears of each ticket it reads.
 fn reelect<'a>(
+    snap: &Snapshot,
     ahead: &'a [TicketView],
     h: &mut History,
-    now: MonoNs,
     read: &mut dyn FnMut(usize, bool),
 ) -> Option<&'a TicketView> {
+    let now = snap.now.mono;
     h.leave_out_absence(now);
-    let mut i = 0;
-    ahead.iter().find(|t| {
+    let live = |(i, t): &(usize, &TicketView)| {
         let (k, dead) = (key(t.name.id), t.position == 0);
-        read(i, true);
-        i += 1;
+        read(*i, true);
         if !dead && h.seen(k) {
             h.observe(k, t.refreshed_ns, now);
         }
-        !h.passed_over(k, dead, now)
-    })
+        !h.passed_over(k, dead, now) && !slots::aside(snap, t)
+    };
+    ahead.iter().enumerate().find(live).map(|(_, t)| t)
 }
 
 /// Whether the waiter may start ahead of `head` (section 10.3), and how: by duration, when its
@@ -331,7 +366,7 @@ fn out_of_turn(
     let after_head = |a: WallNs| u64::try_from(a.0).map_or(true, |a| a >= head.order_key);
     let watched = h.watched_for(key(head.name.id), snap.now.mono) / 1_000_000_000;
     over(head.need.0, room)
-        && me.pressure_normal == Some(true)
+        && me.pressure == Some(1)
         && snap.live.iter().all(|l| l.body.is_some())
         && !(snap.live.iter().flat_map(|l| &l.body)).any(|b| after_head(b.arrival_ns))
         && me.request.typical_s <= watched.max(calm)

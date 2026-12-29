@@ -176,13 +176,14 @@ fn a_restart_head_keeps_its_calm() {
 // Mutation: drop the pressure test, and C goes at warning.
 #[test]
 fn only_at_normal_pressure() {
-    for (name, pressure_normal, goes) in [
-        ("normal", Some(true), true),
-        ("warning or critical", Some(false), false),
+    for (name, pressure, goes) in [
+        ("normal", Some(1), true),
+        ("warning", Some(2), false),
+        ("critical", Some(4), false),
         ("unread", None, false),
     ] {
         let c = &mut Observer {
-            pressure_normal,
+            pressure,
             ..observer(2, 256, 2)
         };
         let at = |t| unknown(t, &[(2, 256)], Vec::new());
@@ -195,7 +196,7 @@ fn only_at_normal_pressure() {
             0,
         );
         let b = &mut Observer {
-            pressure_normal,
+            pressure,
             ..observer(1, 512, 0)
         };
         assert_eq!(

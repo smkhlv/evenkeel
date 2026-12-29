@@ -46,7 +46,7 @@ pub fn queued(
 ) -> ExitStatus {
     let on = engine.config().is_ok_and(|c| c.telemetry);
     let mut rec = Record::new(engine.store(), &asked.request.label, on);
-    rec.command(&opts.argv, opts.queued);
+    rec.command(&asked.request, &opts.argv, opts.queued);
     let end = opts.timeout.map(|t| after(RealClock.now().mono, t));
     let (mut req, mut source) = (asked.request.clone(), source_name(asked.source));
     let (mut reasons, mut floor, mut least) = (Vec::new(), false, Mib(0));

@@ -3,13 +3,16 @@
 This document is the normative definition of the evenkeel on-disk protocol, format 8: the state
 directory, its files and their bodies, the admission critical section, the watchdog that keeps
 memory pressure from stalling the work the clients started, and the descriptor and environment
-contract between a run and the command it starts. Memory is the only resource. A client written
-from this document alone, in any language, shares one memory budget and one watchdog with every
-other conforming client on the machine.
+contract between a run and the command it starts. A run asks for memory and, under the slots rule
+(section 12.6), for one of a number of slots; it may also ask for named locks (section 12.7). A client
+written from this document alone, in any language, shares one queue, one memory budget and one watchdog
+with every other conforming client on the machine.
 
-Format 8 is format 7 without the Docker budget, the forwarder, the yield and the keys that went
-with them. A reset recreates a directory of another format as format 8, keeping its run log
-(section 4.4).
+evenkeel is a fork of Robosled 1.2.0, and this format is the format 8 of that release with a rule of
+its own for who starts (section 12.6), locks (section 12.7), runs in shadow (section 13.5) and the
+optional keys they need, all of which every release of evenkeel knows. The two tools keep separate
+state directories (section 4.1) and never meet in one. A reset recreates a directory of another format
+as format 8, keeping its run log (section 4.4).
 
 Format 8's names, bodies and layout are never redefined once released: a release that needs
 different metadata introduces a new format number instead (section 15). Within a format the only
@@ -76,7 +79,9 @@ Every shared file, field, environment variable and transition of format 8, and w
 | order body | body | [7.12](#712-order-override) |
 | run-log memory keys | field | [20](#20-run-log) |
 | run-log learning keys | field | [20.1](#201-what-a-model-learns-from) |
-| `typical_s` | field of the hold body | [7.4](#74-hold), [10.3](#103-waiting-and-election) |
+| `typical_s` | field of the ticket and hold bodies | [7.3](#73-ticket), [7.4](#74-hold), [10.3](#103-waiting-and-election) |
+| `light` | field of the ticket and hold bodies | [7.3](#73-ticket), [7.4](#74-hold), [12.6](#126-the-slots-rule) |
+| `locks` | field of the ticket and hold bodies | [7.3](#73-ticket), [7.4](#74-hold), [12.7](#127-locks) |
 | `forced` | field of the hold body | [7.4](#74-hold), [13.4](#134-start-now) |
 | `EVENKEEL_HOLD` | environment | [17](#17-descriptor-and-environment-contract), [18](#18-nested-runs-pass-through) |
 | `EVENKEEL_UNBUDGETED` | environment | [14](#14-errors-fail-open-and-degraded-mode), [18](#18-nested-runs-pass-through) |
@@ -87,6 +92,8 @@ Every shared file, field, environment variable and transition of format 8, and w
 | refresh | transition | [10.2](#102-refresh-and-stalled), example [21.2](#212-refresh) |
 | admission | transition | [12](#12-admission), example [21.3](#213-admission) |
 | level gate | transition | [12.4](#124-the-level-gate), example [21.8](#218-tick-and-level) |
+| admission under the slots rule | transition | [12.6](#126-the-slots-rule) |
+| wait for a lock | transition | [12.7](#127-locks) |
 | trim | transition | [12.5](#125-trim-and-the-following-reservation), example [21.10](#2110-trim) |
 | tick | transition | [23.1](#231-the-tick), example [21.8](#218-tick-and-level) |
 | stop round | transition | [23.5](#235-stop-rounds), example [21.9](#219-stop-round-and-restart) |
@@ -360,6 +367,12 @@ and a client detects that without blocking (it never waits on a FIFO).
 The file is TOML 1.0:
 
 ```toml
+[queue]
+rule = "slots"        # or "memory": what lets a run start beside others (section 12.6)
+slots = 2             # how many heavy runs go on at once
+guard = false         # true: none starts beside another over the room while the machine stalls
+small = false         # true: a long run that uses little of the machine is light too
+
 [watch]
 mode = "enforce"      # or "observe": everything but the stop (section 23.6)
 
@@ -367,6 +380,10 @@ mode = "enforce"      # or "observe": everything but the stop (section 23.6)
 enabled = false       # true: record the wait of every run and a sample of the machine
 ```
 
+- `[queue]`: `rule`, `"slots"` or `"memory"`, by default `"slots"`; and for the slots rule
+  `slots`, a whole number from 1 to 64, by default 2, and `guard` and `small`, booleans, by default
+  `false` (section 12.6). One of these three under the memory rule, where it would change nothing, is
+  invalid.
 - `[watch]`: `mode`, `"enforce"` or `"observe"`; this machine's settings may replace it (section
   7.15). A key that
   is absent takes the release's default. The defaults and
@@ -375,7 +392,7 @@ enabled = false       # true: record the wait of every run and a sample of the m
 - `[telemetry]`: `enabled`, a boolean, default `false`. With `true` the machine samples are
   recorded too (section 23.6). A `telemetry` that is not a table, or an `enabled` that is not a
   boolean, reads as disabled and is not an error.
-- `watch`, when present, MUST be a table; any other value of it is invalid. Other tables and
+- `queue` and `watch`, when present, MUST be tables; any other value of them is invalid. Other tables and
   keys, `[memory]` included, are ignored.
 
 A missing file means the defaults, with no notice. A file that is not valid TOML or violates the
@@ -400,10 +417,14 @@ restart = true      # a stop round may list this label's runs (section 23.5)
 
 [needs."gate:docker"]
 no_restart = true   # a stop round never lists this label's runs, whatever the run says
+
+[needs."ios tests"]
+lock = "phone"      # the locks this label's runs take (section 12.7), commas between several
 ```
 
 Each key of `[needs]` is a label, matched exactly. An entry's `mem` is a size above
-0, and `restart` and `no_restart` are booleans. A known key with another value makes the entry
+0, `restart` and `no_restart` are booleans, and `lock` is a string as `locks` is in a ticket
+(section 7.3). A known key with another value makes the entry
 unreadable. A key the reader does not know is ignored. `mem` is the need of the command's own process tree on the
 host, a container command's included, which it makes an ordinary request (section 12.1); the memory
 its containers take inside Docker's VM is not counted.
@@ -515,6 +536,9 @@ Body:
 | `need_mib` | integer | `1..1073741824` (1 PiB); the memory the run needs, in MiB |
 | `created_ns` | integer | `≥ 0`; the run's arrival: the wall clock when the ticket was published, a restarted run's first arrival (section 24) |
 | `restart` | boolean | optional; `true` for a stopped run coming back (section 24), which waits under the restart conditions of section 12.4 |
+| `typical_s` | integer | optional; `≥ 0`; the run's typical run time in seconds (section 10.3); absent when it has none. It says when those behind can expect to start; no admission reads it |
+| `light` | boolean | optional; `true` for a run that takes no slot (section 12.6); absent means `false`, and a writer omits it then and under the memory rule |
+| `locks` | string | optional; the locks the run asks for (section 12.7): 1 to 4 names of 1 to 32 bytes of `a`–`z`, `0`–`9`, `-`, `_` and `.`, with a comma between; absent when it asks for none |
 
 ### 7.4 Hold
 
@@ -546,6 +570,8 @@ its reservation, and passes that descriptor to its command as fd 3 (section 17).
 | `trimmed` | boolean | optional; `true` once the holder acted on a request to trim its hold (section 12.5): `need_mib` then follows its footprint; absent means `false`, and a writer omits it then. No admission reads it |
 | `target_mib` | integer | optional; `1..1073741824` when present; the target its holder applies (section 12.5), written with `need_mib`, `asked_mib` and `trimmed` while the request the holder acts on carries one; absent otherwise, and a writer omits it then. It informs `status` and the waiting client; no admission reads it |
 | `forced` | boolean | optional; `true` when a forced start published the hold, whatever the room (section 13.4); absent means `false`, and a writer omits it then. No admission reads it |
+| `light` | boolean | optional; as in the ticket: the hold takes no slot (section 12.6) |
+| `locks` | string | optional; as in the ticket: the locks the hold holds until its command has exited (section 12.7) |
 | `daemons` | string | optional; the pids, in decimal with a comma between and at most 16, of the build daemons whose memory and time `footprint_mib`, the three deltas and `cpu_ns` include (section 23.1); absent when there is none. Another run reads it to leave a shared daemon to the oldest hold that counts it; no admission does |
 
 A body whose `pid` or `start_ns` differs from its name's is malformed. Comparing them needs the
@@ -914,9 +940,12 @@ A waiter:
 - as head, retries admission with backoff from 0.25 s up to 0.5 s, repeating the election (with a
   rescan when `gen` changed) before each attempt;
 - behind a live ticket, when its run has a typical run time or its request is a container request
-  (section 12.1), makes a single admission attempt per election to pass the head (below).
+  (section 12.1), makes a single admission attempt per election to pass the head (below). Under the
+  slots rule a light run does (section 12.6), and under either rule any waiter behind a ticket that may
+  stand aside: one whose body has `light` or `locks`.
 
-**Passing.** A run's **typical run time** `d`, in whole seconds, is learned from its label's
+**Passing** is the memory rule's; under the slots rule nobody passes the head, but tickets stand aside
+(section 12.6). A run's **typical run time** `d`, in whole seconds, is learned from its label's
 counted runs (section 20) when it starts, and its hold carries it as `typical_s`; a run of a label
 without a counted run has none and never passes. In the section, the **head** is the first live
 ticket of the re-election (section 12.1 step 5). A waiter is admitted ahead of the head when:
@@ -1045,6 +1074,11 @@ older than 30 s (section 10.4).
 
 ## 12. Admission
 
+Sections 12.1 to 12.5 are the memory rule: runs start beside each other while the memory they need fits
+the room. The slots rule, the default, replaces the steps that section 12.6 names and leaves the rest,
+the room as `status` shows it included, as it is. The configuration says which rule holds (section 5.3);
+every client of the machine reads the same file.
+
 ### 12.1 Steps
 
 The room is
@@ -1076,7 +1110,8 @@ Inside the section the head, a waiter that may pass it (section 10.3) or a conta
    **step 1c**, once steps 2 and 3 have read the configuration and listed the live holds, while a
    quiet mark names a live hold (section 7.18), it leaves the section and waits, whatever path it
    would take: no ordinary admission happens while a quiet job runs, and none
-   records a start for the level gate's spacing (section 12.4);
+   records a start for the level gate's spacing (section 12.4). As **step 1d**, while a lock it asks
+   for is held (section 12.7), it leaves the section and waits likewise;
 2. reads the configuration and the machine's memory (section 5.1); an invalid configuration or an
    unknown `memory` is a state error (section 14);
 3. lists the live holds and computes the room;
@@ -1091,7 +1126,8 @@ Inside the section the head, a waiter that may pass it (section 10.3) or a conta
    **re-election**: every well-formed ticket ahead of it in order is probed, and if any is neither
    dead nor STALLED for this observer (its mtime from the listing counts as an observation), the head leaves the section
    and waits, unless it may pass the first of them (section 10.3). A ticket the head has never
-   observed, such as one published after its election, counts as live;
+   observed, such as one published after its election, counts as live, and one that waits for a held
+   lock stands aside: it is passed over (section 12.7);
 6. while a hold is live, applies the level gate (section 12.4) and leaves and waits if it holds the
    request back;
 7. publishes its hold (section 7.4), moves its ticket's marks to the hold (section 7.18), closes its
@@ -1133,7 +1169,7 @@ kernel and the host's figures (section 5.1), which only lower its headroom, insi
 
 > **Implementation note.** The CLI's head does not delay its idle start (its bound is 0).
 
-A **forced start** (section 13.4) takes step 1 and then step 7 alone: no step 1c, no room, no idle rule, no
+A **forced start** (section 13.4) takes step 1 and then step 7 alone: no step 1c or 1d, no slot, no room, no idle rule, no
 re-election, no level gate and no confirmation. Its hold says its full need, its ticket's `arrival_ns`
 and `forced`, and it records no start for the level gate's spacing (section 12.4).
 
@@ -1270,6 +1306,75 @@ included, takes what it reserves by section 12.1's rule, which every client must
 > following window the shorter of the two, and never lengthens one. A restart does not follow: the
 > regrowth its stopped attempt was stopped for may be what its window missed.
 
+### 12.6 The slots rule
+
+Under the slots rule a run is **light** or **heavy**, and at most `slots` (section 5.3) heavy runs start
+beside each other, whatever memory they need. A machine that swaps rarely has room for a build's whole
+need, and one build at a time finishes later than two; the slots bound what the kernel then has to
+juggle.
+
+A request says that its run is light with `light` in its ticket and its hold (sections 7.3 and 7.4); any
+other run is heavy. A client MUST NOT call a run light without having measured runs of its label. A
+live hold **takes a slot** unless it is `light` or its `child_exited` is true, so that a process a
+command left behind takes none; a hold whose body does not parse takes one, since unknown is not
+light. A forced start and a run outside the budget take a slot and wait for none, so more than `slots`
+may be taken.
+
+The attempt goes as in section 12.1, with these steps in the place of 4 to 6a:
+
+- **4.** a heavy request leaves the section and waits while `slots` slots or more are taken. A light
+  one goes on to step 7;
+- **5.** it repeats the election. A ticket ahead that is light, or that waits for a held lock (section
+  12.7), **stands aside**: it is passed over like a dead one. Behind any other live ticket the request
+  leaves the section and waits: nobody passes the head;
+- **6.** while a slot is taken, so that it would start beside a heavy run, it leaves the section and waits
+  when
+  - the kernel reports its memory pressure level as critical (on macOS
+    `kern.memorystatus_vm_pressure_level` 4; a level that cannot be read holds nothing back); or
+  - `guard` is set, its need is over the room, and the level gate (section 12.4) finds a fresh sample
+    whose level is yellow, red or floor; or
+  - it is a restarted run and the level gate holds it back.
+
+With no slot taken the head starts, whatever the memory. The gate's spacing, the confirmation, the
+second memory reading, the oversized request (section 12.2) and the container request (section 12.1) are
+the memory rule's alone. The need reserves what it reserves in every reader's eyes; only step 6 looks at
+it here.
+
+The **expected wait** of a ticket under this rule: each heavy hold ends when its typical run time is
+over, each slot goes to the next heavy ticket in order, which keeps it for its own `typical_s`, a light
+one needs none, and one that asks for a held lock starts no sooner than that hold is expected to end.
+Past a hold or a ticket without a typical run time, nobody can tell. It informs the waiting client and
+`status`; no admission reads it.
+
+> **Implementation note.** The CLI calls a run light when its label has at least 5 counted runs among its
+> last 20 and the 90th percentiles of their figures are at most 30 s of run time and 2 GiB of memory
+> (section 5.4); with `small` also when they are at most 1 GiB and one core, the run's `cpu_s` over its
+> `ran_s` (section 20.1), however long it takes, and every one of those runs measured its CPU time.
+
+### 12.7 Locks
+
+A **lock** is a name that one run at a time holds: a phone, a simulator, a port, a database that two test
+runs would fight over. It is no file and no kernel lock, only the key `locks` of a ticket and a hold
+(sections 7.3 and 7.4), so it goes with its run however that ends.
+
+A lock is **held** while a live hold names it whose `child_exited` is false. A process that a command left
+behind, such as a build daemon or a device bridge, keeps its hold live and no lock. Under either rule a
+request that asks for a held lock leaves the section and waits at step 1d (section 12.1), whatever slot
+or room is free, and takes all its locks at once with its hold: it never holds one while it waits for
+another, so runs cannot wait for each other in a ring.
+
+A ticket that waits for a held lock **stands aside** (section 12.1 step 5): those behind it start as if it
+were not there, and the room and the slots stay in use. Once the lock is free it is an ordinary ticket
+again, at its own place in the order.
+
+A forced start (section 13.4), a run in shadow (section 13.5) and a run outside the budget (section 14)
+name their locks in their hold and wait for none, so two holds may name one lock; those who ask for it
+then wait for both. A run inside another run (section 18) has no hold and takes no lock.
+
+> **Implementation note.** The CLI takes the locks of `--lock` and those of the label's `lock` in the needs
+> file (section 5.4) together; when they are more than 4, those of the needs file are left out with a
+> notice. A pass-through that asks for a lock its parent's hold does not name says so and runs.
+
 ## 13. Cancellation and withdrawal
 
 ### 13.1 Cancellation
@@ -1351,7 +1456,7 @@ starts. A run is in shadow when its caller says so, or when the settings' `run_m
 7.15).
 
 It enqueues as any run does and makes ordinary attempts. An admission is the answer `start`. A refused
-attempt whose reason is about the machine or the queue's order is the answer too; one that says only
+attempt whose reason is about the machine, a slot, a lock or the queue's order is the answer too; one that says only
 that the queue has not decided yet (the section is held, the memory reading is not fresh, a ticket
 published a moment ago is still ahead) is asked again for up to 1 s. Then the run starts by force, as if
 a start request named it (section 13.4), without writing one: its hold reserves its need and says
@@ -1503,7 +1608,7 @@ empty variable is absent), in this order:
 
 A pass-through, valid (rule 2) or unbudgeted (rule 1), enters no section and writes nothing under
 `$S`: no ticket, hold, `gen` bump, degraded record or run-log line. It has no
-hold of its own, so it neither ticks nor is listed by a stop round; the memory it uses is part of
+hold of its own, so it takes no slot and no lock, and neither ticks nor is listed by a stop round; the memory it uses is part of
 its parent's footprint.
 
 The one exception is telemetry: a run recording it (section 5.3) gives its command
@@ -2064,6 +2169,8 @@ memory frees up. Had a red round come, it would list a run that arrived after 12
 | tick | every 2 s while the command runs; one machine sample per period |
 | stored sample | the period's below 1.5 s; fresh up to 6 s; a gap above 6 s or a 1 s clock skew |
 | restart | gives up after 3 stops; margin `max(256 MiB, need / 10)` |
+| light run (CLI) | from 5 counted runs: at most 30 s and 2 GiB; with `small` at most one core and 1 GiB (section 12.6) |
+| locks | at most 4 a run, names of at most 32 bytes |
 | stop floor | 1 024 MiB of headroom a stop round frees (section 23.5) |
 | stall share smoothing | time constant 10 s (`stall_ewma`) |
 | trim window (CLI) | 60 s of readings |

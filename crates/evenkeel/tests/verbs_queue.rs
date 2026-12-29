@@ -16,7 +16,9 @@ use evenkeel_core::engine::Engine;
 use evenkeel_core::engine::decide::Clock;
 use evenkeel_core::engine::ticket::Step;
 use evenkeel_core::memsample::Sampler;
-use evenkeel_core::spec::{HoldName, HostNs, Label, Mib, MonoNs, Pid, Request, TicketId, WallNs};
+use evenkeel_core::spec::{
+    HoldName, HostNs, Label, Locks, Mib, MonoNs, Pid, Request, TicketId, WallNs,
+};
 use evenkeel_core::store::Store;
 use evenkeel_core::store::layout::Entry;
 use evenkeel_core::store::publish::{HoldLock, TicketLock};
@@ -52,6 +54,7 @@ fn evenkeel(state: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_evenkeel"));
     cmd.args(args)
         .env("EVENKEEL_STATE_DIR", state)
+        .env("EVENKEEL_TESTHOOK_MEMORY_RULE", "1")
         .envs(env.iter().copied());
     let mut child = cmd
         .stdout(Stdio::piped())
@@ -76,6 +79,9 @@ fn ticket(store: &Store, l: &str, key: u64) -> (TicketId, TicketLock) {
         need: Mib(128),
         created_ns: WallNs(host::wall_ns()),
         restart: false,
+        typical_s: 0,
+        light: false,
+        locks: Locks::default(),
     };
     let (name, lock) = store.publish_ticket(&body, key).ok().unwrap();
     (name.id, lock)
@@ -368,6 +374,8 @@ fn helper() {
         real_memory: false,
         typical_s: 0,
         arrival: None,
+        light: false,
+        locks: Locks::default(),
     };
     let mut t = e.enqueue(&req, &mut clock, SECOND).ok().unwrap();
     let mut sampler = Sampler::new();
@@ -421,6 +429,7 @@ fn a_start_says_how_the_run_answered() {
         .env(HELPER, "1");
     let run = Reaped(
         cmd.env("EVENKEEL_STATE_DIR", s.state())
+            .env("EVENKEEL_TESTHOOK_MEMORY_RULE", "1")
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),

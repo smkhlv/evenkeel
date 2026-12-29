@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use evenkeel_core::config::Paths;
+use evenkeel_core::config::{self, Paths, Rule};
 use evenkeel_core::engine::Engine;
 use evenkeel_core::memsample;
 use evenkeel_core::needs::{self, Entry};
@@ -46,10 +46,11 @@ pub struct Asked {
 
 /// The request of the run `opts`: its label (`--label`, else the automatic one), its need
 /// (`--mem`, else the needs file's `mem` for the label, else what the label's last counted runs
-/// in `store` needed, else 1 MiB for a container client, else the machine's cold start) and the
-/// label's typical run time. It writes nothing: `paths` and `store` are `None` where the state directory cannot be
-/// located or read. A needs file that cannot be read, or a label entry that does not parse, is
-/// one notice and no entry.
+/// in `store` needed, else 1 MiB for a container client, else the machine's cold start), the
+/// label's typical run time, its locks (`--lock` and the needs file's), and under the slots rule
+/// whether it is light. It writes nothing: `paths` and `store` are `None` where the state directory
+/// cannot be located or read. A needs file that cannot be read, or a label entry that does not
+/// parse, is one notice and no entry; more locks than a run may ask for leave out the file's.
 pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io: &mut Io) -> Asked {
     let label = opts
         .label
@@ -71,6 +72,12 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
     let total = memsample::mem_total().unwrap_or(Mib(0));
     let (need, source) = need(opts.mem, entry.mem, learned, container, total);
     let no_restart = entry.no_restart || container;
+    let rule = paths.and_then(|p| config::read(p).ok()).map(|c| c.rule);
+    let light = match rule.unwrap_or_default() {
+        Rule::Slots(s) => runstats::light(&stats, s.small),
+        Rule::Memory => false,
+    };
+    let locks = opts.locks.clone().and(entry.locks);
     let request = Request {
         need,
         label,
@@ -78,6 +85,8 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
         arrival: None,
         real_memory: container && !matches!(source, NeedSource::Flag | NeedSource::Pin),
         typical_s,
+        light,
+        locks: locks.unwrap_or_else(|| opts.locks.clone()),
     };
     Asked {
         request,
@@ -88,7 +97,7 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
     }
 }
 
-/// The notice of a run whose `need` is more than the machine of `total` has above what admission
+/// Under the memory rule, the notice of a run whose `need` is more than the machine of `total` has above what admission
 /// keeps free, `kept`: it is admitted only when no other job runs and the reserve is free.
 pub fn over_text(need: Mib, total: Mib, kept: Mib) -> Option<String> {
     let bound = Mib(total.0.saturating_sub(kept.0));
@@ -104,8 +113,9 @@ pub fn over_text(need: Mib, total: Mib, kept: Mib) -> Option<String> {
 /// [`over_text`] for `req` on this machine and `engine`'s configuration; nothing when either
 /// cannot be read.
 pub fn over(req: &Request, engine: &Engine) -> Option<String> {
-    let total = memsample::mem_total()?;
-    over_text(req.need, total, engine.config().ok()?.kept(total))
+    let (total, config) = (memsample::mem_total()?, engine.config().ok()?);
+    let memory = config.rule == Rule::Memory;
+    over_text(req.need, total, config.kept(total)).filter(|_| memory)
 }
 
 /// The needs file's entry for `label`; a file or entry that cannot be read is said once and is
