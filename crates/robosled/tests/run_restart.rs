@@ -555,7 +555,6 @@ fn the_enqueue_line_reads_no_queue() {
         need,
         created_ns,
         restart: false,
-        pool_from: None,
     };
     let (dead, _) = st.publish_ticket(&dead, 1).ok().unwrap();
     drop(sec);

@@ -6,15 +6,12 @@ use std::time::Duration;
 use crate::engine::Engine;
 use crate::engine::decide::Clock;
 use crate::engine::errors::{Refusal, Verb};
-use crate::engine::report::{self, TicketView};
+use crate::engine::report::TicketView;
 use crate::errors::Op;
 use crate::spec::{Label, TicketId, WallNs};
 use crate::store::layout::Entry;
 use crate::store::section::Section;
 use crate::wire::files::Cancel;
-
-/// The extension that a cancelled run's file in `pool/away/` gets.
-pub const CANCELLED: &str = "cancel";
 
 /// How a verb names a ticket: by its id, or by the label of the one waiting ticket that has it.
 #[derive(Clone)]
@@ -32,26 +29,15 @@ impl Engine {
     /// Publishes a cancel request for the ticket `target` in the section, entered within
     /// `bound`, stamped with `now`'s wall clock. A request already there is no error, and
     /// publishing it bumps no `gen`; the ticket's own run finds it and leaves the queue. A ticket
-    /// that is not in the queue is refused, and nothing is published; but the id of a run sent to
-    /// another machine, or asking them, renames its file in `pool/away/`, which that run looks for.
+    /// that is not in the queue is refused, and nothing is published.
     pub fn cancel(
         &self,
         target: TicketRef,
         now: Clock,
         bound: Duration,
     ) -> Result<Cancelled, Refusal> {
-        let asked = self.request(Entry::Cancel, &target, now, bound);
-        if let (Err(Refusal::NoSuchTicket { .. }), TicketRef::Id(id)) = (&asked, target)
-            && report::sent(self.store())
-                .iter()
-                .any(|r| r.id == id.format())
-        {
-            let file = self.store().path().join("pool/away").join(id.format());
-            // Gone: it ended just now, or it was asked before.
-            let _ = std::fs::rename(&file, file.with_extension(CANCELLED));
-            return Ok(Cancelled { id });
-        }
-        Ok(Cancelled { id: asked? })
+        let id = self.request(Entry::Cancel, &target, now, bound)?;
+        Ok(Cancelled { id })
     }
 
     /// Publishes the request `e` (a cancel or a start request) for the ticket `target`, as
@@ -159,7 +145,6 @@ pub(crate) mod tests {
             real_memory: false,
             typical_s: 0,
             arrival: None,
-            pool_from: None,
         };
         go(e.enqueue(&req, &mut || at(ms), WAIT))
     }

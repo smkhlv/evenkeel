@@ -61,7 +61,7 @@ fn status(state: &Path, args: &[&str], stdout: Stdio) -> (i32, String, String) {
 /// table order; `[]` is an array's every element.
 const KEYS: &str = "
 schema int  state_dir string  format int  format_understood bool  format_error string  gen int
-reconciled_ns int  config_error string  config_warnings array  degraded object|null
+reconciled_ns int  config_error string  degraded object|null
 degraded.reason string  degraded.first_ns int  degraded.count int  degraded.malformed bool
 section object  section.holder object|null  section.holder.pid int
 section.holder.held_for_s number  mem object|null  mem.reserved_mib int  mem.free_mib int
@@ -78,7 +78,7 @@ holds[].typical_s int  holds[].left_s int|null  holds[].stoppable bool  tickets 
 tickets[] object  tickets[].name string  tickets[].id string  tickets[].label string
 tickets[].pid int  tickets[].need_mib int  tickets[].created_ns int  tickets[].waited_s number
 tickets[].position int  tickets[].state string  tickets[].expected_wait_s int|null
-tickets[].quiet bool  tickets[].no_stop bool  sent array  cancel_requests array  cancel_requests[] string
+tickets[].quiet bool  tickets[].no_stop bool  cancel_requests array  cancel_requests[] string
 start_requests array  start_requests[] object  start_requests[].ticket string
 start_requests[].age_s number  start_requests[].unanswered bool  head string|null
 ignored object  ignored.queue int  ignored.holds int  ignored.cancel int  ignored.start int
@@ -153,7 +153,6 @@ fn busy<T>(state: &Path, read: impl FnOnce() -> T) -> T {
             need,
             created_ns,
             restart,
-            pool_from: None,
         };
         ok(st.publish_ticket(&t, key))
     };
@@ -482,7 +481,7 @@ mod docker {
             containers' usage)\ncontainers:\n  aaaaaaaaaaaa  db  postgres:16  project shop  usage 300 \
             MiB of 2 GiB\n";
         assert!(code == 0 && text.ends_with(block), "{text}");
-        let c = json!({"id": id('a'), "name": "db", "image": "postgres:16", "project": "shop", "pool": "",
+        let c = json!({"id": id('a'), "name": "db", "image": "postgres:16", "project": "shop",
             "usage_mib": 300, "limit_mib": 2048});
         let vm = json!({"mem_mib": 8192, "identified": true, "footprint_mib": 4096});
         let want =

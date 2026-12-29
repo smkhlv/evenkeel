@@ -1,5 +1,0 @@
-# robosled.dev: every page is public. Search engines and AI answer engines are welcome.
-User-agent: *
-Allow: /
-
-Sitemap: https://robosled.dev/sitemap.xml

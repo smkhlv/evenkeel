@@ -22,16 +22,16 @@ fn code(r: &Reading) -> Option<NoReading> {
 }
 
 /// Each container of a reading as one line: the id's first 12 characters, the name, the image,
-/// the project, the pool, the usage and the limit.
+/// the project, the usage and the limit.
 fn rows(r: Reading) -> Vec<String> {
     let Reading::Ok { containers, .. } = r else {
         panic!("no figures")
     };
     let s = |b: &Untrusted| String::from_utf8_lossy(b.as_bytes()).into_owned();
     let row = |c: &Container| {
-        let (id, name, image, pool) = (&c.id[..12], s(&c.name), s(&c.image), s(&c.pool));
+        let (id, name, image) = (&c.id[..12], s(&c.name), s(&c.image));
         let (project, usage, limit) = (c.project.as_ref().map(s), c.usage.0, c.limit.0);
-        format!("{id} {name} {image} {project:?} {pool:?} {usage} {limit}")
+        format!("{id} {name} {image} {project:?} {usage} {limit}")
     };
     containers.iter().map(row).collect()
 }
@@ -57,30 +57,8 @@ fn reading_complete() {
     d.mem = 27_268_218_880;
     let r = reading(d);
     assert!(matches!(r, Reading::Ok { vm_mem, .. } if vm_mem.0 == 26005));
-    let db = r#"aaaaaaaaaaaa db postgres:16 Some("shop") "" 300 2048"#;
-    assert_eq!(rows(r), [db, r#"cccccccccccc cache alpine None "" 5 1024"#]);
-}
-
-/// The pool is shuntman's `io.github.shuntman` label, empty without it, cut to 128 bytes; the old
-/// `local-ci-pool` key and shuntman's other labels are not read. Mutations: reading the pool from
-/// `local-ci-pool` leaves the first empty and fills the second; no cut keeps the third's 200 bytes.
-#[test]
-fn pool_from_the_label() {
-    let mut cs = vec![
-        Fake::new(&id('a')),
-        Fake::new(&id('b')),
-        Fake::new(&id('c')),
-    ];
-    cs[0].labels.push(("io.github.shuntman", "main".into()));
-    cs[1].labels.push(("local-ci-pool", "old".into()));
-    cs[1]
-        .labels
-        .push(("io.github.shuntman.runner", "r1".into()));
-    cs[2].labels.push(("io.github.shuntman", "p".repeat(200)));
-    let rows = rows(reading(desktop(cs)));
-    let pools: Vec<_> = rows.iter().map(|r| r.split(' ').nth(4).unwrap()).collect();
-    let cut = format!("{:?}", "p".repeat(128));
-    assert_eq!(pools, [r#""main""#, r#""""#, &cut]);
+    let db = r#"aaaaaaaaaaaa db postgres:16 Some("shop") 300 2048"#;
+    assert_eq!(rows(r), [db, r#"cccccccccccc cache alpine None 5 1024"#]);
 }
 
 /// An engine's strings are kept as its bytes, escapes decoded and not checked as UTF-8, each cut
@@ -234,7 +212,7 @@ fn failed_and_gone_containers() {
         Fake::new(&id('3')),
     ];
     (cs[0].limit, cs[1].status) = (0, 404);
-    let three = format!(r#"{} {} x None "" 10 100"#, &id('3')[..12], id('3'));
+    let three = format!(r#"{} {} x None 10 100"#, &id('3')[..12], id('3'));
     assert_eq!(rows(reading(desktop(cs))), [three]);
 }
 

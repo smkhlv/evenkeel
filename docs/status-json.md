@@ -21,7 +21,6 @@ escape one before printing it to a terminal.
 | `gen` | int | the queue's generation counter |
 | `reconciled_ns` | int | when the state was last reconciled |
 | `config_error` | string | set when the configuration or the machine's memory could not be read, otherwise empty |
-| `config_warnings` | array of string | always `[]`: the one lenient table, `[pool]`, is read only by a run that may go to another machine, which says itself what is wrong with it |
 | `degraded` | object or null | the degraded-mode record; null when none is recorded |
 | `section` | object | the admission section |
 | `mem` | object or null | the memory budget; null when the configuration or the machine's free memory cannot be read |
@@ -30,7 +29,6 @@ escape one before printing it to a terminal.
 | `watch` | object | the watchdog |
 | `holds` | array | the live holds, in name order |
 | `tickets` | array | the queue, in queue order |
-| `sent` | array | the runs this machine sent to another machine of its pool that have not returned, oldest first; `[]` when none |
 | `cancel_requests` | array of string | pending cancel requests (ticket ids) |
 | `start_requests` | array | pending start requests (`robosled start`) |
 | `head` | string or null | the id of the ticket a waiter's re-election would pick now: the first live ticket in queue order; null with none. Each waiter decides on its own, so one that has just found the first ticket STALLED may act on another for up to one election |
@@ -66,7 +64,7 @@ says `not_running` while the engine runs. `other_engine` is an engine that is no
 ## `docker.containers[]`
 
 An engine's strings are carried like labels: JSON-encoded, so escape one before printing it to a
-terminal. `name`, `image`, `project` and `pool` are cut to 128 bytes on a character boundary. A
+terminal. `name`, `image` and `project` are cut to 128 bytes on a character boundary. A
 container whose id is not 64 hexadecimal characters makes the reading `no_reading`, with `parse`.
 
 | key | type | meaning |
@@ -75,7 +73,6 @@ container whose id is not 64 hexadecimal characters makes the reading `no_readin
 | `name` | string | its name, without the leading slash |
 | `image` | string | the image it runs |
 | `project` | string | its Compose project; empty when it has none |
-| `pool` | string | its `io.github.shuntman` label; empty when it has none |
 | `usage_mib` | int | its memory usage as `docker stats` shows it: inactive file pages are left out |
 | `limit_mib` | int | its memory limit |
 
@@ -154,7 +151,6 @@ The watchdog, from the newest shared sample.
 | `name` | string | the hold's file name in `holds/` |
 | `id` | string | its first three fields: what `robosled trim` takes |
 | `label` | string | the holder's label |
-| `pool_from` | string | present for a run another machine of the pool sent here: that machine's name in the pool |
 | `pid` | int | the owner's pid as the hold names it: the `robosled run` process that published it |
 | `start_ns` | int | when the hold was admitted |
 | `held_for_s` | number | how long it has been held |
@@ -201,20 +197,6 @@ only the watchdog's own stops restart it. `robosled stop <hold-id>` is such a re
 that runs the hold: it makes these checks itself, reading the process table just before the
 signal, and refuses (exit 75) when it cannot read it.
 
-## `sent[]`
-
-A run is listed from when a machine took it, its files still to be sent, until it returns, whatever ends it there. One that
-cannot run here ([`PROTOCOL.md` section 25.1](../PROTOCOL.md#251-offers)) is listed before that too,
-while it asks the other machines.
-
-| key | type | meaning |
-|---|---|---|
-| `id` | string | what `robosled cancel` takes: the id of the ticket it had here, or one of the same form |
-| `label` | string | its label |
-| `host` | string | the machine it went to, by its name in `[pool.hosts]`; while `asking`, all it asks, with `, ` between them |
-| `since_ns` | int | when it was sent, or began to ask |
-| `asking` | boolean | `true` while it asks; absent otherwise |
-
 ## `start_requests[]`
 
 | key | type | meaning |
@@ -230,7 +212,6 @@ while it asks the other machines.
 | `name` | string | the ticket's file name in `queue/`, the value telemetry's `enqueue.ticket` carries |
 | `id` | string | the ticket's first three name fields: what `cancel` names |
 | `label` | string | the requester's label |
-| `pool_from` | string | present as on a hold |
 | `pid` | int | the requester's pid |
 | `need_mib` | int | the memory it asks for |
 | `created_ns` | int | when it was published |

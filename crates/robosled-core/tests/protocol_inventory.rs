@@ -61,7 +61,7 @@ fn the_contract_inventory_and_the_layout_name_the_same_entries() {
         "in PROTOCOL.md section 2 and not in the layout: {only_listed:?}; \
          in the layout and not in section 2: {only_layout:?}"
     );
-    // A directory outside the format is one no client of the format reads or resets.
+    // A file outside the format is one no client of the format reads or resets.
     let laid_out: Vec<&String> = (outside.iter())
         .filter(|n| LAYOUT.iter().any(|r| r.name == n.as_str()))
         .collect();

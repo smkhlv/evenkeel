@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use robosled_core::errors::StateError;
-use robosled_core::spec::{FORMAT, HoldName, Label, Mib, Pid, WallNs};
+use robosled_core::spec::{HoldName, Label, Mib, Pid, WallNs};
 use robosled_core::store::Store;
 use robosled_core::wire::bodies::{Hold, Ticket};
 
@@ -329,7 +329,6 @@ fn a_reset_refuses_what_is_live_and_removes_nothing() {
         need,
         created_ns,
         restart,
-        pool_from: None,
     };
     let ticket = ok(st.publish_ticket(&t, 1));
     s.write("admit.lock", r#"{"pid":7,"entered_ns":1}"#);
@@ -469,27 +468,6 @@ fn nothing_has_run_and_nothing_is_created() {
     }
 }
 
-/// `doctor --reset` leaves `pool/`, which is no part of the format. Mutation: count `pool` among
-/// the leftovers a reset removes.
-#[test]
-fn reset_leaves_corner() {
-    let s = Scratch::new("reset-pool");
-    drop(ok(Store::open(&s.state())));
-    let kept = [
-        "pool/repos/examplemac.git/HEAD",
-        "pool/ws/examplemac/plain-1.lock",
-        "pool/run/x/.lock",
-    ];
-    for rel in kept {
-        s.write(rel, "");
-    }
-    let (_, out, _) = doctor(&s.state(), &["--reset"]);
-    assert!(out.contains("reset: removed "), "{out}");
-    for rel in kept {
-        assert!(s.state().join(rel).exists(), "{rel}");
-    }
-}
-
 /// A healthy state directory with `claude` listing `list`: doctor's exit code and stdout.
 fn with_claude(name: &str, list: &str) -> (i32, String) {
     let s = Scratch::new(name);
@@ -613,95 +591,4 @@ fn no_agent_no_python_check() {
     s.fake("python3", "echo 'Python 3.8.10'");
     let out = doctor(&s.state(), &[]).1;
     assert!(!out.contains("python3"), "{out}");
-}
-
-/// A state directory whose configuration pools the host `alpha` and a fake `ssh` that writes its
-/// arguments to `bin/ssh.argv` and answers as `bin/ssh.mode` says.
-fn pooled(name: &str) -> Scratch {
-    let s = Scratch::new(name);
-    drop(ok(Store::open(&s.state())));
-    let pool = "[pool]\nname = \"here\"\n[pool.hosts]\nalpha = \"alpha.example\"\n";
-    s.write("config.toml", pool);
-    let ssh = format!(
-        r#"for a in "$@"; do printf '%s\n' "$a"; done > "$0.argv"
-read mode < "$0.mode"
-case "$mode" in
-127) exit 127 ;;
-255) echo 'ssh: connection refused' >&2; exit 255 ;;
-killed) exit 255 ;;
-silent) exit 3 ;;
-hangs) kill -STOP $$ ;;
-126) echo 'zsh: permission denied' >&2; exit 126 ;;
-other) echo 'robosled 9 (protocol formats: 99)' ;;
-*) echo 'robosled 9 (protocol formats: {FORMAT})' ;;
-esac"#
-    );
-    s.fake("ssh", &ssh);
-    s
-}
-
-/// Each pool peer is named with what its probe found: its robosled, none on its `PATH` (127),
-/// no answer (the time limit, or 255: ssh's own failure, or the command there was killed, when the
-/// line on stderr can be the far shell's), a robosled that failed there, or another format;
-/// doctor's exit status is the same in each. Mutations: take 127 for a reachable peer; leave out
-/// ssh's message; end a failure without a message in a colon.
-#[test]
-fn pool_peer_without_robosled_named() {
-    const OTHER: &str = "not this version's format";
-    const KILLED: &str = "no answer (ssh exited 255 without a message: the command there may have \
-                          been killed)";
-    let s = pooled("pool");
-    let rows = [
-        ("ok", format!("robosled 9 (protocol formats: {FORMAT})")),
-        ("127", "no robosled on its PATH".into()),
-        (
-            "255",
-            "no answer (ssh exited 255: ssh: connection refused)".into(),
-        ),
-        ("killed", KILLED.into()),
-        ("hangs", "no answer within 10s".into()),
-        ("silent", "reached, but robosled version exited 3".into()),
-        (
-            "126",
-            "reached, but robosled version exited 126: zsh: permission denied".into(),
-        ),
-        (
-            "other",
-            format!("answers robosled 9 (protocol formats: 99), {OTHER}"),
-        ),
-    ];
-    let mut wrong = Vec::new();
-    for (mode, want) in rows {
-        std::fs::write(s.0.join("bin/ssh.mode"), mode).unwrap();
-        let (code, out, _) = doctor(&s.state(), &[]);
-        let said = out.lines().find(|l| l.starts_with("pool peer "));
-        let said = said.unwrap_or_default().to_owned();
-        if code != 0 || said != format!("pool peer alpha: {want}") {
-            wrong.push((mode, code, said));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// The probe goes over the pool's own ssh: its options, the host, and the login-shell wrapper of
-/// `pool-serve` with `version` in its place. Mutation: send a bare `robosled version`.
-#[test]
-fn pool_probe_uses_the_login_shell_wrapper() {
-    let s = pooled("wrapper");
-    std::fs::write(s.0.join("bin/ssh.mode"), "ok").unwrap();
-    doctor(&s.state(), &[]);
-    let argv = std::fs::read_to_string(s.0.join("bin/ssh.argv")).unwrap();
-    let args: Vec<&str> = argv.lines().collect();
-    let remote = r#"exec $SHELL -lc 'PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin" exec robosled version'"#;
-    assert_eq!(args[args.len() - 2..], ["alpha.example", remote], "{argv}");
-    assert!(args.contains(&"BatchMode=yes") && args.contains(&"ConnectTimeout=3"));
-}
-
-/// Without `[pool]` there is no pool section and no ssh. Mutation: always probe.
-#[test]
-fn no_pool_no_ssh() {
-    let s = pooled("no-pool");
-    std::fs::remove_file(s.state().join("config.toml")).unwrap();
-    let out = doctor(&s.state(), &[]).1;
-    assert!(!out.contains("pool peer") && !s.0.join("bin/ssh.argv").exists());
 }

@@ -440,7 +440,6 @@ mod tests {
             follows: false,
             trimmed: false,
             forced: false,
-            pool_from: None,
             stoppable: false,
             container: false,
             quiet,
@@ -499,7 +498,6 @@ mod tests {
             real_memory,
             typical_s,
             arrival: None,
-            pool_from: None,
         }
     }
 

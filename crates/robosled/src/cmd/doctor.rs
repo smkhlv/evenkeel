@@ -1,15 +1,15 @@
 //! `robosled doctor [--clear] [--reset]`: the state directory, its filesystem, its permissions,
 //! its format, the configuration, the degraded record and the readings the watchdog stands on,
 //! each checked and reported; then, for information only, the coding agents on `PATH` with their
-//! plugin and the hook's `python3`, and each pool peer's robosled. `--clear` removes the degraded record; `--reset` recreates the
+//! plugin and the hook's `python3`. `--clear` removes the degraded record; `--reset` recreates the
 //! directory as this format when nothing in it is live (`Engine::reset` does the removing).
 
-use std::io::ErrorKind::{NotFound, TimedOut};
+use std::io::ErrorKind::NotFound;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
-use robosled_core::config::{self, Paths, file, paths::STATE_DIR_ENV};
+use robosled_core::config::{self, paths::STATE_DIR_ENV};
 use robosled_core::engine::Engine;
 use robosled_core::engine::errors::Refusal;
 use robosled_core::engine::report::Snapshot;
@@ -20,11 +20,9 @@ use robosled_core::store::degraded::DegradedRecord;
 use robosled_core::store::format::FormatState;
 use robosled_core::store::section::Busy;
 use robosled_sys::fs::{Dir, FsKind};
-use robosled_sys::spawn::Exit;
 
 use crate::cli::DoctorOpts;
-use crate::cmd::pool::caller::ssh_command;
-use crate::cmd::setup::{self, PLUGIN, PluginState, last_line};
+use crate::cmd::setup::{self, PLUGIN, PluginState};
 use crate::cmd::status::{degraded_since, unread};
 use crate::exit::{ExitStatus, Io};
 use crate::support::{RealClock, ignored_text, refusal, section_holder_text, since};
@@ -304,7 +302,6 @@ fn findings(f: &mut Findings) -> ExitStatus {
         ));
     }
     agents(f);
-    pool(f, &paths);
     match problems(f) {
         Some(s) => s,
         None if snap.degraded.is_some() => ExitStatus::Degraded,
@@ -383,44 +380,6 @@ fn agents(f: &mut Findings) {
         f.line(format!("{}: plugin {PLUGIN} {state}", a.0));
     }
     f.line(setup::python_line(&path));
-}
-
-/// Each `[pool]` host's robosled, asked over the ssh a run is sent with, one host at a time.
-fn pool(f: &mut Findings, paths: &Paths) {
-    let Ok(Some(pool)) = file::pool(paths) else {
-        return;
-    };
-    let env: Vec<_> = std::env::vars_os().collect();
-    for (name, host) in &pool.hosts {
-        let (program, args, env) = ssh_command(host.as_str(), &env, "version");
-        let said = match setup::captured(&program, &args, &env) {
-            Err(e) if e.kind() == TimedOut => setup::TIMED_OUT.into(),
-            Err(e) => format!("unreachable ({e})"),
-            Ok(c) if c.exit == Exit::Code(127) => "no robosled on its PATH".into(),
-            // ssh's own failure, which it names, or a command there ended by a signal, which it
-            // does not: a line on stderr can be the far shell's. Any other status is that shell's
-            // or robosled's.
-            Ok(c) if c.exit == Exit::Code(255) && c.stderr.trim_ascii().is_empty() => {
-                "no answer (ssh exited 255 without a message: the command there may have been \
-                 killed)"
-                    .into()
-            }
-            Ok(c) if c.exit == Exit::Code(255) => format!("no answer (ssh {})", setup::failed(&c)),
-            Ok(c) if matches!(c.exit, Exit::Signal(_)) => format!("ssh {}", setup::failed(&c)),
-            Ok(c) if c.exit != Exit::Code(0) => {
-                format!("reached, but robosled version {}", setup::failed(&c))
-            }
-            Ok(c) => {
-                let line = last_line(c.stdout.split(|&b| b == b'\n').next().unwrap_or_default());
-                let ours = format!("(protocol formats: {FORMAT})");
-                match line.starts_with("robosled ") && line.ends_with(&ours) {
-                    true => line,
-                    false => format!("answers {line}, not this version's format"),
-                }
-            }
-        };
-        f.line(format!("pool peer {}: {said}", name.as_str()));
-    }
 }
 
 /// Whether nothing is at `p`.

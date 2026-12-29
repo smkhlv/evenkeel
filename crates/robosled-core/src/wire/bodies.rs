@@ -4,7 +4,7 @@
 
 use std::fmt::Display;
 
-use crate::spec::{HoldName, Label, MAX_NEED_MIB, Mib, Ns, Pid, PoolName, Request, WallNs};
+use crate::spec::{HoldName, Label, MAX_NEED_MIB, Mib, Ns, Pid, Request, WallNs};
 use crate::wire::strict::{ANY_INT, Malformed, StrictObject, check, malformed, read_strict};
 
 /// The body of a queue entry (PROTOCOL.md section 7.3).
@@ -17,8 +17,6 @@ pub struct Ticket {
     pub created_ns: WallNs,
     /// A stopped run coming back; omitted when false.
     pub restart: bool,
-    /// Optional: the home machine of a run offered here.
-    pub pool_from: Option<PoolName>,
 }
 
 /// The body of a holds entry (PROTOCOL.md section 7.4): the reservation of a run and what its run
@@ -65,8 +63,6 @@ pub struct Hold {
     pub target: Option<Mib>,
     /// Optional: admitted at once on a start request, whatever the room.
     pub forced: bool,
-    /// Optional: the home machine of a run offered here.
-    pub pool_from: Option<PoolName>,
 }
 
 impl Ticket {
@@ -79,7 +75,6 @@ impl Ticket {
             restart: o
                 .optional("restart", StrictObject::boolean)?
                 .unwrap_or(false),
-            pool_from: o.optional("pool_from", pool_name)?,
         })
     }
 
@@ -93,9 +88,6 @@ impl Ticket {
         w.value("need_mib", self.need.0);
         w.value("created_ns", self.created_ns.0);
         w.option("restart", true, self.restart);
-        if let Some(p) = &self.pool_from {
-            w.string("pool_from", p.as_str().as_bytes());
-        }
         let b = w.end();
         Ticket::decode(&b).map(|_| b)
     }
@@ -131,7 +123,6 @@ impl Hold {
             trimmed: false,
             target: None,
             forced: false,
-            pool_from: req.pool_from.clone(),
         }
     }
 
@@ -177,7 +168,6 @@ impl Hold {
             forced: o
                 .optional("forced", StrictObject::boolean)?
                 .unwrap_or(false),
-            pool_from: o.optional("pool_from", pool_name)?,
         })
     }
 
@@ -220,9 +210,6 @@ impl Hold {
         let target = self.target.map_or(0, |t| t.0);
         w.option("target_mib", target, self.target.is_some());
         w.option("forced", true, self.forced);
-        if let Some(p) = &self.pool_from {
-            w.string("pool_from", p.as_str().as_bytes());
-        }
         let mut b = w.end();
         b.resize(b.len().max(len), b' ');
         let (start_ns, pid, display) = (self.start_ns, self.pid, Vec::new());
@@ -239,10 +226,6 @@ impl Hold {
 fn label(o: &StrictObject) -> Result<Label, Malformed> {
     let text = o.str("label")?.as_bytes().to_vec();
     Label::new(text).map_err(|e| malformed(format!("\"label\" is not a label: {e:?}")))
-}
-
-fn pool_name(o: &StrictObject, key: &str) -> Result<PoolName, Malformed> {
-    PoolName::new(o.str(key)?).ok_or_else(|| malformed(format!("{key:?} is not a pool name")))
 }
 
 /// An integer of at least 0.
@@ -399,15 +382,14 @@ mod tests {
 
     // Every body of the corpus gives the verdict its file names. Mutations: accept a need_mib of
     // 0 (the ticket's range starting at 0) and `bad-need-mib-zero` is accepted, red; read
-    // target_mib with 0 allowed and the hold's target test goes red; read pool_from as any
-    // string and both `bad-pool-from-grammar` cases are accepted.
+    // target_mib with 0 allowed and the hold's target test goes red.
     #[test]
     fn corpus_verdicts() {
         let cases = corpus();
         let count = |kind: &str| cases.iter().filter(|c| c.0 == kind).count();
         assert_eq!(
             (count("cancel"), count("hold"), count("ticket")),
-            (15, 79, 67)
+            (15, 76, 64)
         );
         for (kind, stem, body) in &cases {
             let case = format!("{kind}/{stem}");
@@ -434,7 +416,6 @@ mod tests {
             need: Mib(3072),
             created_ns: WallNs(1791720000000000000),
             restart: false,
-            pool_from: None,
         };
         let plain = br#"{"label":"gate:unit","need_mib":3072,"created_ns":1791720000000000000}"#;
         assert_eq!(t.encode().unwrap(), plain);
@@ -486,7 +467,6 @@ mod tests {
             trimmed: false,
             target: None,
             forced: false,
-            pool_from: None,
         }
     }
 
@@ -587,7 +567,6 @@ mod tests {
             trimmed: true,
             target: Some(Mib(MAX_NEED_MIB)),
             forced: true,
-            pool_from: PoolName::new(&"a".repeat(63)),
         };
         let b = h.encode_padded(0).unwrap();
         assert!(b.len() <= MAX_BODY_BYTES, "{}", b.len());
@@ -597,7 +576,6 @@ mod tests {
             need: Mib(MAX_NEED_MIB),
             created_ns: WallNs(i64::MAX),
             restart: true,
-            pool_from: PoolName::new(&"a".repeat(63)),
         };
         assert_eq!(Ticket::decode(&t.encode().unwrap()), Ok(t));
     }
@@ -650,7 +628,6 @@ mod tests {
                 need,
                 created_ns,
                 restart,
-                pool_from: None,
             };
             assert!(t.encode().is_err(), "{t:?}");
         }

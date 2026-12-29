@@ -4,7 +4,6 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::BorrowedFd;
-use std::path::Path;
 use std::time::Duration;
 
 use robosled_sys::event::{Event, EventLoop};
@@ -32,12 +31,6 @@ pub struct Launch<'a> {
     pub same_group: bool,
     /// The loop the run waits in, for its grant and then for its command.
     pub events: EventLoop,
-    /// `--run-dir`: where each start writes `pgid`, and the run its `verdict`.
-    pub run_dir: Option<&'a Path>,
-    /// The command started at least once.
-    pub started: bool,
-    /// The name of the refusal that ended the run, for its verdict.
-    pub why: Option<&'static str>,
 }
 
 /// A command that did not start: the run's status, and the notice that says why.

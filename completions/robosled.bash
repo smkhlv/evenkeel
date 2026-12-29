@@ -31,11 +31,10 @@ _robosled() {
 	case $prev in
 	--restart) opts='yes no' ;;
 	--on-timeout) opts='run fail' ;;
-	--where) opts='local auto' ;;
-	--mem | --label | --needs-env | --timeout | --to | --days | --before | --after) return ;;
+	--mem | --label | --timeout | --to | --days | --before | --after) return ;;
 	*)
 		case $cmd in
-		run) opts='--restart --mem --label --timeout --on-timeout --no-wait --strict --where --needs-env --' ;;
+		run) opts='--restart --mem --label --timeout --on-timeout --no-wait --strict --' ;;
 		status) opts='--json --docker' ;;
 		cancel) opts='--label' ;;
 		move) opts='--label --first --last --before --after' ;;

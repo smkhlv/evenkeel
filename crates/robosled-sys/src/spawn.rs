@@ -94,12 +94,7 @@ pub fn shield_inherited_hold() -> Option<OwnedFd> {
     if std::env::var_os("ROBOSLED_HOLD").is_none_or(|v| v.is_empty()) {
         return None;
     }
-    take_inherited(HOLD_FD)
-}
-
-/// Makes the inherited descriptor `fd` close-on-exec and returns it; none when it is not open or
-/// already close-on-exec, which was not inherited and is not taken.
-pub fn take_inherited(fd: RawFd) -> Option<OwnedFd> {
+    let fd = HOLD_FD;
     // SAFETY: F_GETFD on a plain number only reads its flags, or fails when it is not open.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 || flags & libc::FD_CLOEXEC != 0 {
@@ -384,11 +379,6 @@ pub fn kill_group(pgid: i32, sig: i32) -> io::Result<bool> {
         Err(Errno::SRCH) => Ok(false),
         sent => Ok(sent.map(|()| true)?),
     }
-}
-
-/// Makes a read or write of `fd` return at once instead of waiting, or, not `on`, wait again.
-pub fn set_nonblocking(fd: BorrowedFd<'_>, on: bool) -> io::Result<()> {
-    Ok(rustix::io::ioctl_fionbio(fd, on)?)
 }
 
 /// What a captured program reads.

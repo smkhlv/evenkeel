@@ -1,6 +1,6 @@
 //! The wait for a grant: the ticket published, then stepped whenever it next has work due, with
-//! the waiting line at the start and every 30 s, until it is admitted, refused, out of time,
-//! interrupted or taken by a peer. Between steps the process sleeps in its event loop, which also
+//! the waiting line at the start and every 30 s, until it is admitted, refused, out of time
+//! or interrupted. Between steps the process sleeps in its event loop, which also
 //! watches the signals that end a wait.
 
 use std::time::Duration;
@@ -12,14 +12,13 @@ use robosled_core::engine::report::Snapshot;
 use robosled_core::engine::ticket::{Step, Ticket, Waiting};
 use robosled_core::engine::tunables::line_s;
 use robosled_core::memsample::Sampler;
-use robosled_core::spec::{MonoNs, Request, TicketId, WallNs};
+use robosled_core::spec::{MonoNs, Request};
 use robosled_core::wire::names::TicketName;
 use robosled_sys::event::{Event, EventLoop};
 
 use super::line::WaitingLine;
 use super::signals;
 use crate::cli::RunOpts;
-use crate::cmd::pool::caller::{Ask, Session};
 use crate::exit::Io;
 use crate::support::RealClock;
 
@@ -37,26 +36,6 @@ pub enum Waited<'e> {
     TimedOut,
     /// This signal arrived.
     Interrupted(i32),
-    /// A peer took it, its ticket here withdrawn.
-    Sent(Box<Taken>),
-    /// This machine cannot run it, and no peer takes it: said.
-    Nowhere,
-}
-
-/// A run a peer took: what `go` needs once the pool is gone.
-pub struct Taken {
-    /// The run's id while it is away.
-    pub id: TicketId,
-    pub host: String,
-    /// Moved out of the pool, which closes every other session.
-    pub session: Session,
-    pub first_arrival: WallNs,
-    /// The commit a stage shipped to `host`, once its child ended with 0.
-    pub staged: Option<String>,
-    /// The label's `.env` files, which the host may get.
-    pub env_files: Option<Vec<String>>,
-    /// What the comparison that sent it weighed.
-    pub ask: Ask,
 }
 
 /// What a run does around the steps of its wait, such as a restart's own tick; each does nothing
@@ -70,16 +49,6 @@ pub trait Around {
     fn stepped(&mut self, _w: Option<&Waiting>) {}
     /// With each waiting line a person reads, and the snapshot it was read from.
     fn line(&mut self, _w: &Waiting, _snap: Option<&Snapshot>) {}
-    /// After each step and each line, with the loop the wait sleeps in: the only way a hook
-    /// reaches it, since `wait` holds it while the hooks run.
-    fn register(&mut self, _events: &mut EventLoop) {}
-    /// When the comparison `_ask` keeps the run here though the peer `_host` has room.
-    fn declined(&mut self, _host: &str, _ask: &Ask) {}
-    /// After each step that left the ticket waiting: the peer that took the run, which ends the
-    /// wait.
-    fn taken(&mut self) -> Option<Taken> {
-        None
-    }
 }
 
 /// Waits for `req`'s grant on `engine` until `end`, the run's `--timeout`, with `opts`'s
@@ -140,17 +109,12 @@ pub fn wait<'e>(
             (Ok(Step::Waiting(w)), read) => (w, read),
             (Err(r), _) => return leave(ticket, Waited::Refused(r)),
         };
-        if let Some(t) = around.taken() {
-            return leave(ticket, Waited::Sent(Box::new(t)));
-        }
-        around.register(events);
         let now = RealClock.now().mono;
         if now >= next_line {
             let snap = engine.snapshot(Some(&mut sampler), || RealClock.now()).ok();
             let text = line.render(req, &w, gap(now, waiting), snap.as_ref());
             let _ = io.err(&text);
             around.line(&w, snap.as_ref());
-            around.register(events);
             next_line = after(now, Duration::from_secs(line_s()));
         }
         // `due` counts from the clock the step last read; the time since is taken off.

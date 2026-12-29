@@ -4,17 +4,14 @@
 use super::*;
 use crate::config::{Config, Machine};
 use crate::engine::report::mem_view;
-use crate::spec::PoolName;
 
-// Any live ticket keeps a new request behind it, a peer's proxy too; a dead one does not.
-// Mutation: leave the tickets out, and the first two give the room.
+// Any live ticket keeps a new request behind it; a dead one does not. Mutation: leave the tickets
+// out, and the first gives the room.
 #[test]
 fn admits_is_zero_while_a_ticket_waits() {
-    let mut proxy = ticket(1, 256, 1);
-    proxy.pool_from = PoolName::new("peer");
     let mut dead = ticket(1, 256, 1);
     dead.position = 0;
-    for (t, want) in [(ticket(1, 256, 1), 0), (proxy, 0), (dead, 4096)] {
+    for (t, want) in [(ticket(1, 256, 1), 0), (dead, 4096)] {
         assert_eq!(admits(&snap(capped(4096), vec![t], vec![], 0)), Some(want));
     }
 }

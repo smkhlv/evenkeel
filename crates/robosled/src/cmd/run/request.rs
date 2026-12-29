@@ -8,14 +8,13 @@ use robosled_core::engine::Engine;
 use robosled_core::memsample;
 use robosled_core::needs::{self, Entry};
 use robosled_core::runstats::{self, LabelStats};
-use robosled_core::spec::{Label, Mib, Request, WallNs, cold_start_mib, format_mib};
+use robosled_core::spec::{Label, Mib, Request, cold_start_mib, format_mib};
 use robosled_core::store::Store;
 use robosled_sys::spawn::stdin_is_foreground_terminal;
 
 use super::label;
 use crate::cli::{RUN_USAGE, RunOpts, UsageError};
 use crate::exit::Io;
-use crate::support::RealClock;
 use crate::text::escaped;
 
 /// Where a run's need came from.
@@ -35,14 +34,13 @@ pub enum NeedSource {
 
 /// A run's request, where its need came from, whether a stop round must never stop it (its
 /// label is `no_restart` in the needs file, or its command is a container client, which a stop
-/// would kill while its container goes on), its label's counted runs, from the run's one read,
-/// and its label's needs file entry, whose pool keys say where it may be offered.
+/// would kill while its container goes on), and its label's counted runs, from the run's one
+/// read.
 pub struct Asked {
     pub request: Request,
     pub source: NeedSource,
     pub no_restart: bool,
     pub stats: LabelStats,
-    pub entry: Entry,
 }
 
 /// What a run that could be stopped and says nothing of `--restart` is told.
@@ -57,8 +55,7 @@ When unsure, --restart=no.";
 /// The request of the run `opts`: its label (`--label`, else the automatic one), its need
 /// (`--mem`, else the needs file's `mem` for the label, else what the label's last counted runs
 /// in `store` needed, else 1 MiB for a container client, else the machine's cold start) and the
-/// label's typical run time; with `--arrival`, its arrival then, else with `--age` that long
-/// ago. It writes nothing: `paths` and `store` are `None` where the state directory cannot be
+/// label's typical run time. It writes nothing: `paths` and `store` are `None` where the state directory cannot be
 /// located or read. A needs file that cannot be read, or a label entry that does not parse, is
 /// one notice and no entry.
 pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io: &mut Io) -> Asked {
@@ -86,20 +83,15 @@ pub fn request(opts: &RunOpts, paths: Option<&Paths>, store: Option<&Store>, io:
         need,
         label,
         restart: false,
-        arrival: opts.arrival.or_else(|| {
-            let age = i64::try_from(opts.age?.as_nanos()).unwrap_or(i64::MAX);
-            Some(WallNs(RealClock.now().wall.0.saturating_sub(age)))
-        }),
+        arrival: None,
         real_memory: container && !matches!(source, NeedSource::Flag | NeedSource::Pin),
         typical_s,
-        pool_from: opts.from.clone(),
     };
     Asked {
         request,
         source,
         no_restart,
         stats,
-        entry,
     }
 }
 

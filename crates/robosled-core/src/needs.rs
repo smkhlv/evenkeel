@@ -12,7 +12,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::config::file::read_followed;
-use crate::spec::{Label, Mib, PoolName};
+use crate::spec::{Label, Mib};
 
 /// A loaded needs file. An entry is read only when its label is looked up, so a bad entry fails
 /// only the runs with that label.
@@ -28,35 +28,6 @@ pub struct Entry {
     pub no_restart: bool,
     /// The run's need; `None` when the entry leaves it out.
     pub mem: Option<Mib>,
-    /// The hosts of the pool a waiting run may be offered to.
-    pub where_: Where,
-    /// What the machine that runs it must have, each a program's name or, with a space in it, a
-    /// command line that must succeed there ([`is_check`]).
-    pub needs: Vec<String>,
-    /// `system = "any"`: a machine of another operating system may take the run too.
-    pub any_system: bool,
-    /// The variables that travel with a sent run.
-    pub env: Vec<String>,
-    /// The `.env` files the command needs, by path from the repository's top, which travel to the
-    /// machines `env_files_to` allows; `None` when the entry does not say.
-    pub env_files: Option<Vec<String>>,
-    /// Run in that machine's workspace when the files of `prepare_key` changed.
-    pub prepare: Option<String>,
-    pub prepare_key: Vec<String>,
-}
-
-/// Whether one of an entry's `needs` is a command line, not a program's name.
-pub fn is_check(need: &str) -> bool {
-    need.contains(char::is_whitespace)
-}
-
-/// A label's `where`: it permits offering a run to those hosts, never pins it to one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Where {
-    #[default]
-    Never,
-    Anywhere,
-    Hosts(Vec<PoolName>),
 }
 
 /// Why the needs file, or one of its entries, cannot be read. It holds the file's text as it is: a
@@ -123,109 +94,8 @@ impl Needs {
                 .as_bool()
                 .ok_or_else(|| bad("no_restart", "want a boolean".into()))?;
         }
-        if let Some(value) = table.get("where") {
-            let want = r#"want "anywhere", "local" or a list of host names"#;
-            entry.where_ = where_(value).ok_or_else(|| bad("where", want.into()))?;
-        }
-        if let Some(value) = table.get("needs") {
-            // A stray space must not make a command line of a name.
-            let whole = |n: &str| !n.is_empty() && n.trim() == n && !n.contains('\0');
-            let need = |n: &str| whole(n) && (is_check(n) || !n.contains('/'));
-            let want = "want a list of program names and command lines";
-            entry.needs = strings(value, need).ok_or_else(|| bad("needs", want.into()))?;
-        }
-        if let Some(value) = table.get("system") {
-            entry.any_system = match value.as_str() {
-                Some("any") => true,
-                Some("same") => false,
-                _ => return Err(bad("system", r#"want "same" or "any""#.into())),
-            };
-        }
-        if let Some(value) = table.get("env") {
-            let want = "want a list of variable names, not PATH, HOME, LD_*, DYLD_* or ROBOSLED_*";
-            entry.env = strings(value, variable).ok_or_else(|| bad("env", want.into()))?;
-        }
-        if let Some(value) = table.get("env_files") {
-            let want =
-                "want a list of exact paths of .env or .env.* files, from the repository's top";
-            let files = strings(value, env_file).ok_or_else(|| bad("env_files", want.into()))?;
-            entry.env_files = Some(files);
-        }
-        if let Some(value) = table.get("prepare") {
-            let line = value.as_str().filter(|s| !s.is_empty());
-            let line = line.ok_or_else(|| bad("prepare", "want a command line".into()))?;
-            // Linux takes no longer word, its NUL included, and `sh -c` gets `prepare` as one.
-            if line.len() >= 128 << 10 {
-                return Err(bad(
-                    "prepare",
-                    "is 128 KiB or longer: put it in a script".into(),
-                ));
-            }
-            entry.prepare = Some(line.to_owned());
-        }
-        if let Some(value) = table.get("prepare_key") {
-            let inside =
-                |p: &str| !p.is_empty() && !p.starts_with('/') && !p.split('/').any(|c| c == "..");
-            let want = "want a list of paths inside the repository";
-            entry.prepare_key =
-                strings(value, inside).ok_or_else(|| bad("prepare_key", want.into()))?;
-        }
         Ok(Some(entry))
     }
-}
-
-/// `where`: "anywhere", "local", or a list of host names, which never sends when empty.
-fn where_(value: &toml::Value) -> Option<Where> {
-    match value.as_str() {
-        Some("anywhere") => Some(Where::Anywhere),
-        Some("local") => Some(Where::Never),
-        Some(_) => None,
-        None => {
-            let hosts = value
-                .as_array()?
-                .iter()
-                .map(|v| v.as_str().and_then(PoolName::new));
-            let hosts = hosts.collect::<Option<Vec<_>>>()?;
-            Some(if hosts.is_empty() {
-                Where::Never
-            } else {
-                Where::Hosts(hosts)
-            })
-        }
-    }
-}
-
-/// Whether `path` names one `.env` or `.env.*` file under the repository's top: it is the permission
-/// for a secret to travel, so no pattern, folder or other name fits.
-fn env_file(path: &str) -> bool {
-    let plain = |c: char| !c.is_control() && !"*?[]{}\\:".contains(c);
-    let name = path.rsplit('/').next().unwrap_or_default();
-    path.chars().all(plain)
-        && path.split('/').all(|part| !["", ".", ".."].contains(&part))
-        && (name == ".env"
-            || name
-                .strip_prefix(".env.")
-                .is_some_and(|rest| !rest.is_empty()))
-}
-
-/// Whether a shell could set a variable of this name, and it may travel: not one that decides there
-/// which programs are found, how they load, or what Robosled itself does.
-pub fn variable(name: &str) -> bool {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let there = ["PATH", "HOME"].contains(&name)
-        || ["ROBOSLED_", "LD_", "DYLD_"]
-            .iter()
-            .any(|p| name.starts_with(p));
-    !there && name.starts_with(|c: char| word(c) && !c.is_ascii_digit()) && name.chars().all(word)
-}
-
-/// A list of strings, each of which `ok` takes.
-fn strings(value: &toml::Value, ok: impl Fn(&str) -> bool) -> Option<Vec<String>> {
-    let each = value
-        .as_array()?
-        .iter()
-        .map(|v| v.as_str().filter(|s| ok(s)).map(String::from));
-    each.collect()
 }
 
 /// A value written as a size above 0, a string or a TOML integer of GiB, in MiB.
@@ -303,7 +173,6 @@ mem = 1
                 Entry {
                     mem: Some(Mib(2048)),
                     no_restart: true,
-                    ..Entry::default()
                 },
             ),
             (
@@ -387,102 +256,6 @@ mem = 1
                 ..Entry::default()
             }))
         );
-    }
-
-    // The pool keys: `where` is "anywhere", "local", or a list of host names, empty for never;
-    // `needs` program names and command lines; `system` "same" or "any"; `env` variable names;
-    // `env_files` exact `.env` files, an empty list told from none; `prepare` a command line;
-    // `prepare_key` paths inside the repository. Mutations: read
-    // `where = []` as anywhere → "d" red; accept a path above the repository in `prepare_key`, a
-    // name with a space after it in `needs`, a name of digits first or one of those that stay in
-    // `env` → its bad row red.
-    #[test]
-    fn pool_keys() {
-        let needs = parse(
-            r#"
-[needs."a"]
-where = "anywhere"
-needs = ["node", "test -d /opt/x"]
-system = "any"
-env = ["E2E_DEVICE", "_x1"]
-env_files = [".env", "web/.env.test"]
-prepare = "npm ci"
-prepare_key = ["package-lock.json", "sub/x.lock"]
-[needs."b"]
-where = ["alpha", "beta.local"]
-[needs."c"]
-where = "local"
-system = "same"
-[needs."d"]
-where = []
-env_files = []
-"#,
-        )
-        .unwrap();
-        let strings = |s: &[&str]| s.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
-        let a = Entry {
-            where_: Where::Anywhere,
-            needs: strings(&["node", "test -d /opt/x"]),
-            any_system: true,
-            env: strings(&["E2E_DEVICE", "_x1"]),
-            env_files: Some(strings(&[".env", "web/.env.test"])),
-            prepare: Some("npm ci".into()),
-            prepare_key: strings(&["package-lock.json", "sub/x.lock"]),
-            ..Entry::default()
-        };
-        let hosts = ["alpha", "beta.local"].map(|h| PoolName::new(h).unwrap());
-        let b = Entry {
-            where_: Where::Hosts(hosts.to_vec()),
-            ..Entry::default()
-        };
-        let got = ["a", "b", "c", "d"].map(|n| needs.lookup(&label(n)).unwrap().unwrap());
-        let d = Entry {
-            env_files: Some(vec![]),
-            ..Entry::default()
-        };
-        assert_eq!(got, [a, b, Entry::default(), d]);
-        let refused = "|.|/|*|.env*|.env.?|.env.[a]|**/.env|:/.env|.env/|.envs/x|.envrc|.env.|/.env|\
-                       ../.env|a/../.env|./.env|a//.env|id_rsa|a/x.pem|a\\.env|.env\n|.env/id_rsa";
-        for path in refused.split('|') {
-            assert!(!env_file(path), "{path:?}");
-        }
-        for key in [
-            r#"where = "somewhere""#,
-            "where = 1",
-            r#"where = ["Alpha"]"#,
-            r#"where = ["-x"]"#,
-            r#"needs = "node""#,
-            "needs = [1]",
-            r#"needs = [""]"#,
-            r#"needs = ["bin/node"]"#,
-            r#"needs = [" "]"#,
-            r#"needs = ["node "]"#,
-            r#"needs = ["a\u0000 b"]"#,
-            r#"system = "linux""#,
-            "system = true",
-            r#"env = "A""#,
-            r#"env = ["1A"]"#,
-            r#"env = ["A=1"]"#,
-            r#"env = [""]"#,
-            r#"env = ["PATH"]"#,
-            r#"env = ["HOME"]"#,
-            r#"env = ["LD_PRELOAD"]"#,
-            r#"env = ["DYLD_INSERT_LIBRARIES"]"#,
-            r#"env = ["ROBOSLED_STATE_DIR"]"#,
-            "env_files = true",
-            r#"env_files = [".env", ".env*"]"#,
-            "prepare = 1",
-            r#"prepare = """#,
-            &format!("prepare = \"{}\"", "x".repeat(128 << 10)),
-            r#"prepare_key = "x""#,
-            r#"prepare_key = ["/etc/x"]"#,
-            r#"prepare_key = ["a/../../x"]"#,
-        ] {
-            let needs = parse(&format!("[needs.\"a\"]\n{key}\n")).unwrap();
-            let err = needs.lookup(&label("a")).unwrap_err().0;
-            let name = key.split_whitespace().next().unwrap();
-            assert!(err.contains("\"a\"") && err.contains(name), "{key}: {err}");
-        }
     }
 
     #[test]

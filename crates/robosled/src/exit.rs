@@ -8,7 +8,6 @@ use robosled_sys::signal::SIGPIPE;
 /// How an invocation ends; `code` gives each one's number. `Degraded` is `status` and `doctor`
 /// saying that runs fail open, `Problem` is `doctor`, `stats`, `report` or `setup` finding a
 /// problem, `Child` the command's own exit code and `ChildSignal` the signal that killed it.
-/// `Unavailable` is a run lost with the machine it was sent to, which robosled never runs again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitStatus {
     Ok,
@@ -19,7 +18,6 @@ pub enum ExitStatus {
     Problem,
     NotExecutable,
     NotFound,
-    Unavailable,
     Child(i32),
     ChildSignal(i32),
 }
@@ -32,7 +30,6 @@ impl ExitStatus {
             ExitStatus::Problem => 1,
             ExitStatus::Degraded => 3,
             ExitStatus::Usage => 64,
-            ExitStatus::Unavailable => 69,
             ExitStatus::Internal => 70,
             ExitStatus::Refusal => 75,
             ExitStatus::NotExecutable => 126,
@@ -88,22 +85,6 @@ impl Io {
                 Err(ExitStatus::Internal)
             }
         }
-    }
-
-    /// Writes `bytes` as they are on stderr when `err`, else on stdout, then flushes.
-    pub fn raw(&mut self, err: bool, bytes: &[u8]) -> std::io::Result<()> {
-        let w = if err {
-            &mut self.stderr
-        } else {
-            &mut self.stdout
-        };
-        w.write_all(bytes)?;
-        w.flush()
-    }
-
-    /// Sends what `err` prints to `w`, and returns where it went until now.
-    pub fn swap_err(&mut self, w: Box<dyn Write>) -> Box<dyn Write> {
-        std::mem::replace(&mut self.stderr, w)
     }
 
     /// Prints `text` and a newline on stderr. A failure has nowhere left to be said: it ends the
@@ -166,7 +147,6 @@ pub mod tests {
         assert_eq!(statuses.map(ExitStatus::code), [127, 255, 70, 70]);
         let statuses = [ChildSignal(9), ChildSignal(0), ChildSignal(128)];
         assert_eq!(statuses.map(ExitStatus::code), [137, 70, 70]);
-        assert_eq!(Unavailable.code(), 69);
     }
 
     /// Lines reach their stream; a closed pipe on stdout ends the command quietly, another

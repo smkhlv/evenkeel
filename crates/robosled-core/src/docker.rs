@@ -29,19 +29,16 @@ const LIST_MAX: usize = 4 << 20;
 /// The one engine whose VM is read: any other is another engine.
 const DESKTOP_OS: &[u8] = b"Docker Desktop";
 const COMPOSE_KEY: &[u8] = b"com.docker.compose.project";
-const POOL_KEY: &[u8] = b"io.github.shuntman";
 
 /// One running container as `docker stats` shows it. The id is the engine's full 64 hexadecimal
-/// characters; the name (without its leading slash), the image, the Compose project and the
-/// `io.github.shuntman` label (shuntman's pool) are the engine's bytes, each cut to 128 bytes on a
-/// character boundary. A container with no project, or an empty one, has `None`; one with no pool
-/// label an empty pool.
+/// characters; the name (without its leading slash), the image and the Compose project are the
+/// engine's bytes, each cut to 128 bytes on a character boundary. A container with no project, or
+/// an empty one, has `None`.
 pub struct Container {
     pub id: String,
     pub name: Untrusted,
     pub image: Untrusted,
     pub project: Option<Untrusted>,
-    pub pool: Untrusted,
     pub usage: Mib,
     pub limit: Mib,
 }
@@ -212,7 +209,6 @@ fn stat(sock: &Path, l: Listed, end: Instant) -> Result<Option<Container>, NoRea
         name: cut(name),
         image: cut(l.image.unwrap_or_default().0),
         project: Some(label(COMPOSE_KEY)).filter(|p| !p.is_empty()).map(cut),
-        pool: cut(label(POOL_KEY)),
         usage: Mib(used_bytes(&m) >> 20),
         limit: Mib(m.limit >> 20),
     }))

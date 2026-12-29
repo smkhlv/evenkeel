@@ -3,7 +3,6 @@
 //! third stop. One `--timeout` bounds all the waits together.
 
 use std::ffi::OsString;
-use std::time::{Duration, Instant};
 
 use robosled_core::engine::Engine;
 use robosled_core::engine::errors::{Open, Refusal, Stopped};
@@ -23,10 +22,7 @@ use super::request::{Asked, NeedSource};
 use super::signals::SIGINT;
 use super::tick::Shared;
 use super::wait::{self, Around, Waited, after};
-use super::{Await, or_dash};
 use crate::cli::{OnTimeout, RunOpts};
-use crate::cmd::pool::caller::{Ask, Kept, Pool, away};
-use crate::cmd::pool::send::{self, Sent};
 use crate::exit::{ExitStatus, Io};
 use crate::support::{self, RealClock, command_text};
 
@@ -39,131 +35,37 @@ outside robosled (close something)";
 /// the run's status; `miss` says why an inherited `ROBOSLED_HOLD` did not make it a pass-through.
 /// A restart waits as any request does, under the restart's conditions, its need at least the
 /// peak its stopped command reached; it gives up after the third stop, and a `--no-wait` run does
-/// not come back, since a restart waits for calm. Under `--await` the first wait reports to
-/// `awaiting`, and the start line it reads sets the directory, `TMPDIR` and the `--timeout` end.
+/// not come back, since a restart waits for calm.
 pub fn queued(
     io: &mut Io,
     launch: &mut Launch<'_>,
     engine: &Engine,
-    (asked, miss, mut awaiting): (&Asked, Option<NestedMiss>, Option<Await>),
+    (asked, miss): (&Asked, Option<NestedMiss>),
     opts: &RunOpts,
     env: &[(OsString, OsString)],
 ) -> ExitStatus {
     let on = engine.config().is_ok_and(|c| c.telemetry);
     let mut rec = Record::new(engine.store(), &asked.request.label, on);
-    let mut end = opts.timeout.map(|t| after(RealClock.now().mono, t));
-    // `_lock`, the `--lock` taken at the first admission, is kept until the run exits.
-    let (mut env, mut _lock) = (env.to_vec(), None);
+    let end = opts.timeout.map(|t| after(RealClock.now().mono, t));
     let (mut req, mut source) = (asked.request.clone(), source_name(asked.source));
     let (mut reasons, mut floor, mut least) = (Vec::new(), false, Mib(0));
     let cmd = command_text(&opts.argv);
-    let mut kept = Kept::default();
-    let repeatable = opts.restart == Some(true) && !asked.no_restart;
-    let corner = engine.paths().state_dir.join("pool");
-    // What this machine lacks of the needs of a run that may go to a peer, checked once: with
-    // something in it the run never waits or starts here, whichever way it comes back.
-    let mut lacks = None;
     // Whether the run printed a waiting line, after which it ends with its summary.
     let mut said = false;
     loop {
         rec.attempt(u32::try_from(reasons.len()).unwrap_or(MAX_STOPS) + 1);
-        // A run sent to a peer and lost before its command started there waits again in the
-        // same attempt, at its first arrival, under the same `--timeout` end.
-        let waited = loop {
-            let tick = req.restart.then(|| Shared::new(engine, &req.label));
-            let mut own = Steps {
-                rec: &mut rec,
-                engine,
-                req: &req,
-                source,
-                opts,
-                tick,
-                miss,
-                awaiting: awaiting.as_mut(),
-                said: &mut said,
-            };
-            // The pool's sessions end with the wait, however it ends; a restart is never offered.
-            let waited = if reasons.is_empty()
-                && let Some(mut pool) =
-                    Pool::new(&mut own, opts, asked, (engine.paths(), &mut kept))
-            {
-                if lacks.is_none() {
-                    let began = Instant::now();
-                    lacks = Some(away::lacks_here(&asked.entry.needs, io));
-                    end = end.map(|end| after(end, began.elapsed()));
-                    pool.allow(began.elapsed());
-                }
-                match &lacks {
-                    Some(Some(lacks)) => {
-                        pool.away(lacks, req.arrival, &corner, &mut launch.events, io)
-                    }
-                    _ => wait::wait(engine, (&req, end), opts, &mut launch.events, io, &mut pool),
-                }
-            } else if let Some(Some(lacks)) = &lacks {
-                away::nowhere(lacks, &["it can no longer be sent".into()], &kept, io)
-            } else {
-                wait::wait(engine, (&req, end), opts, &mut launch.events, io, &mut own)
-            };
-            let away = matches!(lacks, Some(Some(_)));
-            if away {
-                rec.away();
-            }
-            let Waited::Sent(taken) = waited else {
-                break waited;
-            };
-            let (first, host) = (taken.first_arrival, taken.host.clone());
-            let (ask, at) = (taken.ask, Instant::now());
-            rec.wait_end(
-                Event::Sent,
-                compared(&host, &ask).with("forced", ask.forced),
-            );
-            let returned = |end: &str, status: ExitStatus| {
-                let took = at.elapsed().as_secs_f64();
-                let f = Fields::default().with("host", &host).with("took_s", took);
-                f.with("end", end).with("exit", status.code())
-            };
-            let run = (&req.label, repeatable);
-            match send::go(*taken, run, &corner, &mut launch.events, io) {
-                Sent::Exit(status) => {
-                    let end = match status {
-                        ExitStatus::Child(_) => "exit",
-                        ExitStatus::ChildSignal(_) => "signal",
-                        _ => "lost",
-                    };
-                    rec.emit(Event::Returned, &returned(end, status));
-                    return status;
-                }
-                Sent::Cancelled => {
-                    let f = returned("cancelled", ExitStatus::Refusal);
-                    rec.emit(Event::Returned, &f);
-                    launch.why = Some(super::refusal_name(&Refusal::Cancelled));
-                    return support::refusal(io, "run", &Refusal::Cancelled, None);
-                }
-                Sent::Requeue(why) if away => {
-                    let _ = io.err(&format!("robosled: {why}"));
-                    kept.decline(&host, why.trim_start_matches(&format!("{host} ")).into());
-                    req.arrival = Some(first);
-                }
-                Sent::Lost(why) => {
-                    let back = if away { "" } else { "; back in the queue here" };
-                    let _ = io.err(&format!("robosled: {why}{back}"));
-                    let gone = at.elapsed();
-                    let f = Fields::default().with("host", &host);
-                    let f = f.with("took_s", gone.as_secs_f64()).with("end", "lost");
-                    rec.emit(Event::Returned, &f);
-                    // The time it was gone is no time it waited.
-                    kept.lost(&host, gone);
-                    end = end.map(|end| after(end, gone));
-                    req.arrival = Some(first);
-                }
-                Sent::Requeue(why) => {
-                    let _ = io.err(&format!("robosled: {why}; back in the queue here"));
-                    kept.unstage(&host);
-                    kept.back_off(&host, Instant::now());
-                    req.arrival = Some(first);
-                }
-            }
+        let tick = req.restart.then(|| Shared::new(engine, &req.label));
+        let mut own = Steps {
+            rec: &mut rec,
+            engine,
+            req: &req,
+            source,
+            opts,
+            tick,
+            miss,
+            said: &mut said,
         };
+        let waited = wait::wait(engine, (&req, end), opts, &mut launch.events, io, &mut own);
         let grant = match waited {
             Waited::Granted(g) => g,
             w => {
@@ -172,25 +74,9 @@ pub fn queued(
                     why: why.clone(),
                     floor,
                 });
-                return not_granted(io, launch, (engine, &mut rec), (&req, opts, &env), w, stop);
+                return not_granted(io, launch, (engine, &mut rec), (&req, opts, env), w, stop);
             }
         };
-        if reasons.is_empty() {
-            let start = super::ready(io, launch, (opts, &req, &grant), awaiting.take());
-            let (lock, line) = match start {
-                Ok(started) => started,
-                Err(status) => {
-                    let _ = grant.release();
-                    return status;
-                }
-            };
-            _lock = lock;
-            if let Some(line) = line {
-                env.push(("TMPDIR".into(), line.tmpdir.into()));
-                let now = RealClock.now().mono;
-                end = line.timeout_s.map(|s| after(now, Duration::from_secs(s)));
-            }
-        }
         rec.admitted(engine, &grant, &req);
         let (first, name) = (grant.arrival_ns, grant.name.clone());
         let stops = reasons.len();
@@ -198,7 +84,7 @@ pub fn queued(
             io,
             launch,
             (engine, grant),
-            &env,
+            env,
             (opts, asked),
             (&mut rec, stops),
         );
@@ -265,11 +151,7 @@ fn not_granted(
     let timeout = opts.timeout.unwrap_or_default();
     let fields = Fields::default();
     let failure = match w {
-        Waited::Granted(_) | Waited::Sent(_) => return ExitStatus::Internal,
-        Waited::Nowhere => {
-            rec.wait_end(Event::Refused, fields.with("reason", "cannot_run_here"));
-            return ExitStatus::Refusal;
-        }
+        Waited::Granted(_) => return ExitStatus::Internal,
         Waited::Interrupted(sig) => {
             if sig == SIGINT {
                 let _ = io.err("robosled: interrupted while waiting");
@@ -284,7 +166,6 @@ fn not_granted(
                 let why = Outside::TimedOut(timeout);
                 return failopen::run_outside(io, launch, why, (Some(engine), Some(rec)), req, env);
             }
-            launch.why = Some("timeout");
             Refusal::Timeout(timeout, stop)
         }
         Waited::Refused(Refusal::Strict(e)) => {
@@ -299,7 +180,6 @@ fn not_granted(
             return super::failed(io, launch, opts, e, (Some(engine), Some(rec)), req, env);
         }
         Waited::Refused(r) => {
-            launch.why = Some(super::refusal_name(&r));
             match r {
                 Refusal::Cancelled => rec.wait_end(Event::Cancelled, fields),
                 Refusal::NotAdmittedAtOnce { .. } => {
@@ -323,9 +203,7 @@ struct Steps<'r, 'e> {
     /// A restart's part in the shared tick.
     tick: Option<Shared<'e>>,
     miss: Option<NestedMiss>,
-    /// Under `--await`, until the first start.
-    awaiting: Option<&'r mut Await>,
-    /// Set once a waiting line reaches stderr, which under `--await` it does not.
+    /// Set once a waiting line reaches stderr.
     said: &'r mut bool,
 }
 
@@ -348,33 +226,10 @@ impl Around for Steps<'_, '_> {
         self.rec.stepped(w.map(|w| w.reason));
     }
 
-    fn declined(&mut self, host: &str, ask: &Ask) {
-        let f = compared(host, ask).with("waited_s", ask.waited.as_secs_f64());
-        self.rec.emit(Event::Declined, &f);
-    }
-
     fn line(&mut self, w: &Waiting, snap: Option<&Snapshot>) {
         self.rec.waiting(self.req, w, snap);
-        let Some(a) = &mut self.awaiting else {
-            *self.said = true;
-            return;
-        };
-        let arrival = self.req.arrival.and_then(|a| u64::try_from(a.0).ok());
-        a.say(&format!(
-            "wait {} {}",
-            or_dash(w.expected.map(|e| e.as_secs())),
-            or_dash(arrival)
-        ));
+        *self.said = true;
     }
-}
-
-/// What the comparison of waiting here with the machine `host` weighed.
-fn compared(host: &str, ask: &Ask) -> Fields {
-    let f = Fields::default().with("host", host);
-    let f = f.with("w_s", ask.w_here.map(|w| w.as_secs()));
-    let f = f.with("ship_s", ask.ship.as_secs_f64());
-    let f = f.with("typical_here_s", ask.d_here);
-    f.with("typical_there_s", ask.d_there)
 }
 
 /// Says what the run of `asked`, ended as `e` after a wait or a stop, peaked at and what its

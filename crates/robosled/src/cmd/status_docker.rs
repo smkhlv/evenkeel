@@ -160,7 +160,6 @@ struct Item<'a> {
     name: Lossy<'a>,
     image: Lossy<'a>,
     project: Lossy<'a>,
-    pool: Lossy<'a>,
     usage_mib: u64,
     limit_mib: u64,
 }
@@ -176,17 +175,12 @@ impl Serialize for Lossy<'_> {
 
 fn item(c: &Container) -> Item<'_> {
     let project = Lossy(c.project.as_ref().map_or(&[][..], Untrusted::as_bytes));
-    let (name, image, pool) = (
-        Lossy(c.name.as_bytes()),
-        Lossy(c.image.as_bytes()),
-        Lossy(c.pool.as_bytes()),
-    );
+    let (name, image) = (Lossy(c.name.as_bytes()), Lossy(c.image.as_bytes()));
     Item {
         id: &c.id,
         name,
         image,
         project,
-        pool,
         usage_mib: c.usage.0,
         limit_mib: c.limit.0,
     }
@@ -247,18 +241,12 @@ mod tests {
 
     fn db() -> Container {
         let u = |b: &[u8]| Untrusted::new(b.to_vec());
-        let (name, image, project, pool) = (
-            u(b"db"),
-            u(b"postgres:16"),
-            Some(u(b"shop")),
-            u(b"runner-3"),
-        );
+        let (name, image, project) = (u(b"db"), u(b"postgres:16"), Some(u(b"shop")));
         Container {
             id: ID.to_owned(),
             name,
             image,
             project,
-            pool,
             usage: Mib(300),
             limit: Mib(2048),
         }
@@ -349,10 +337,8 @@ mod tests {
     }
 
     /// Every key in every state: outside ok the figures are null and containers `[]`; in ok the
-    /// keys in their fixed order with each container's pool, empty without one, and its project,
-    /// empty without one. Mutations: leaving out a null key; writing a failed state's VM as
-    /// identified; free_est without the usage subtracted; the footprint written as V; the pool left
-    /// out.
+    /// keys in their fixed order with each container's project, empty without one. Mutations: leaving out a null key; writing a failed state's VM as
+    /// identified; free_est without the usage subtracted; the footprint written as V.
     #[test]
     fn json_per_state() {
         let rows = [
@@ -368,14 +354,14 @@ mod tests {
             assert_eq!(serde_json::to_value(&v).unwrap(), want);
         }
         let mut bare = db();
-        (bare.project, bare.pool) = (None, Untrusted::new(Vec::new()));
+        bare.project = None;
         let line = serde_json::to_string(&ok(vec![db(), bare])).unwrap();
-        let item = |project: &str, pool: &str| {
+        let item = |project: &str| {
             format!(
-                r#"{{"id":"{ID}","name":"db","image":"postgres:16","project":"{project}","pool":"{pool}","usage_mib":300,"limit_mib":2048}}"#
+                r#"{{"id":"{ID}","name":"db","image":"postgres:16","project":"{project}","usage_mib":300,"limit_mib":2048}}"#
             )
         };
-        let (one, two) = (item("shop", "runner-3"), item("", ""));
+        let (one, two) = (item("shop"), item(""));
         let vm = r#""vm":{"mem_mib":8192,"identified":true,"footprint_mib":4096}"#;
         let want = format!(
             r#"{{"state":"ok","reason":"",{vm},"free_est_mib":7592,"containers":[{one},{two}]}}"#
