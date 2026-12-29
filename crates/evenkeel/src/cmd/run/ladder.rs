@@ -37,8 +37,9 @@ pub enum Stop {
 }
 
 /// Waits until the run of `req` with `opts`, which began at `began`, may start its command although
-/// the queue cannot decide, for `why`: at once for a light run and one in shadow, else once the
-/// spare lock is its own, which it then holds until the lock is dropped. `--no-wait` refuses instead,
+/// the queue cannot decide, for `why`: at once for one in shadow and for a light run that asks for no
+/// lock, which nobody could now keep for it, else once the spare lock is its own, which it then
+/// holds until that is dropped. `--no-wait` refuses instead,
 /// `--timeout` ends the wait as it ends the queue's, and so do the signals of `events`.
 pub fn climb(
     io: &mut Io,
@@ -48,7 +49,7 @@ pub fn climb(
     began: MonoNs,
     why: &Open,
 ) -> Result<Option<Held>, Stop> {
-    if opts.shadow || req.light {
+    if opts.shadow || (req.light && req.locks.is_empty()) {
         return Ok(None);
     }
     let why = reason(why);

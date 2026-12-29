@@ -45,7 +45,9 @@ impl Scratch {
             self.0.join(format!("err-{n}")),
             self.0.join(format!("{label}.end")),
         );
-        let script = format!("touch {label}.on; until test -e {label}.end; do sleep 0.02; done");
+        // It ends with the directory too, so that a test that fails leaves nothing running.
+        let going = format!("test -e {label}.on && ! test -e {label}.end");
+        let script = format!("touch {label}.on; while {going}; do sleep 0.02; done");
         let mut cmd = self.command();
         cmd.arg("run").args(options).args(["--label", label]);
         cmd.args(["--", "/bin/sh", "-c", &script]);
@@ -277,7 +279,7 @@ fn a_process_left_behind_keeps_no_slot_and_no_lock() {
 #[test]
 fn the_model_tells_a_quick_run_of_a_label_from_a_long_one() {
     let s = scratch("model", "rule = \"slots\"");
-    let script = "touch t.on; until test -e t.end; do sleep 0.02; done";
+    let script = "touch t.on; while test -e t.on && ! test -e t.end; do sleep 0.02; done";
     let argv = |word: &str| ["/bin/sh", "-c", script, word].map(OsString::from);
     let store = s.store();
     let words = |word: &str| {

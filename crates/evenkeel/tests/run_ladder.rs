@@ -40,7 +40,9 @@ impl Scratch {
         static RUNS: AtomicU32 = AtomicU32::new(0);
         let n = RUNS.fetch_add(1, Ordering::Relaxed);
         let err = self.0.join(format!("err-{n}"));
-        let script = format!("touch {label}.on; until test -e {label}.end; do sleep 0.02; done");
+        // It ends with the directory too, so that a test that fails leaves nothing running.
+        let going = format!("test -e {label}.on && ! test -e {label}.end");
+        let script = format!("touch {label}.on; while {going}; do sleep 0.02; done");
         let mut cmd = self.command();
         cmd.arg("run").args(options).args(["--label", label]);
         cmd.args(["--", "/bin/sh", "-c", &script]);
@@ -103,6 +105,43 @@ fn heavy_commands_go_one_at_a_time_without_a_queue() {
         "{}",
         b.stderr()
     );
+}
+
+/// While the history can still be read, a light run starts at once without a queue, but not one that asks
+/// for a lock: that goes one at a time with the heavy ones. Mutations: hold every light run back;
+/// let one with a lock go.
+#[test]
+fn a_light_run_without_a_queue_waits_only_for_a_lock() {
+    use std::os::unix::fs::DirBuilderExt;
+    let s = Scratch::new("ladder-light");
+    let made = std::fs::DirBuilder::new().mode(0o700).create(s.state());
+    made.unwrap();
+    std::fs::write(s.state().join("config.toml"), "[queue]\nrule = \"slots\"\n").unwrap();
+    for _ in 0..5 {
+        let mut warm = s.command();
+        warm.args(["run", "--label", "quick", "--", "sleep", "0.05"]);
+        assert!(warm.status().unwrap().success());
+    }
+    // A directory nobody can write to takes no ticket.
+    mode(&s.state().join("queue"), 0o500);
+    let a = s.job("a", &[]);
+    s.started("a");
+    let quick = s.job("quick", &[]);
+    s.started("quick");
+    assert_eq!(quick.finish(), 0);
+    let said = quick.stderr();
+    assert!(!said.contains("waiting"), "{said}");
+    assert!(said.contains("running unbudgeted"), "{said}");
+    for left in ["quick.on", "quick.end"] {
+        std::fs::remove_file(s.0.join(left)).unwrap();
+    }
+    let phone = s.job("quick", &["--lock", "phone"]);
+    until("the line", || !phone.stderr().is_empty());
+    s.stays("quick");
+    assert_eq!(a.finish(), 0);
+    s.started("quick");
+    assert_eq!(phone.finish(), 0);
+    mode(&s.state().join("queue"), 0o700);
 }
 
 /// A run killed while its command goes on lets the next one start: the kernel frees the lock with the

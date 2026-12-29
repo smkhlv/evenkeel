@@ -1518,7 +1518,8 @@ also exits 3 while a state error makes runs fail open (section 19).
 Everything starting at once is what a queue is there to prevent, so a client that cannot use the queue
 gives the protection up one step at a time. A run that fails open does this before it starts its command:
 
-1. a run known to be light (section 12.6) and one in shadow (section 13.5) start at once;
+1. one in shadow (section 13.5) and a run known to be light (section 12.6) that asks for no lock start at
+   once;
 2. any other takes the **spare lock**: `flock(LOCK_EX)` on `lock` in the **spare folder**, which is the
    state directory's path with `.spare` at the end. While another run holds it the run waits, saying so as
    a waiting run does, so that heavy commands go one at a time. It keeps the lock until its command has
@@ -1533,6 +1534,9 @@ for reading only, so that a client that may not write there can still take it.
 
 A client MUST treat the admission section as a state error once it has been held for 120 s whenever the
 client tried to enter it: a client is in it for milliseconds, so one that stays was stopped inside it.
+
+A run outside the queue does not see the holds, so it MAY start beside a run that the queue let in before it
+failed, also one with the same lock.
 
 > **Implementation note.** The spare folder also has `starts.jsonl`, a line for each start outside the queue
 > (its time, label and reason), begun afresh past 1 MiB, and `row`, one byte for each such start since the

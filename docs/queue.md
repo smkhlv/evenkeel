@@ -141,9 +141,12 @@ at a time:
 | Broken | What happens |
 |---|---|
 | The history or the model | The queue works. Every command it knows nothing of is heavy |
-| The state directory: damaged, unwritable, the disk full | Heavy commands go one at a time, through a lock in a folder beside it. Light ones start at once |
+| The state directory: damaged, unwritable, the disk full | Heavy commands, and those with a `--lock`, go one at a time, through a lock in a folder beside it. The other light ones start at once |
 | That folder too | A command starts, but waits up to 10 minutes while the memory pressure is critical |
 | The program does not start | A script that calls it as shown in [agent-setup.md](agent-setup.md#a-script-of-the-projects) runs the command itself when evenkeel is missing |
+
+Commands that already ran when it broke go on, and nobody waits for them: for so long there can be one heavy
+command more than the slots, and a lock in use twice.
 
 Each such start says so in the command's output, and the third in a row shows a notification on macOS.
 `evenkeel doctor` says what is wrong. With `--strict` a command refuses instead, with status 75.
