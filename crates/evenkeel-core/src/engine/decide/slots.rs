@@ -8,7 +8,7 @@ use crate::engine::decide::history::History;
 use crate::engine::decide::{Decision, How, Observer, over, reelect};
 use crate::engine::gate::{Gate, GateReason};
 use crate::engine::report::{Snapshot, TicketView, WaitReason};
-use crate::engine::reserve::left_s;
+use crate::engine::reserve::likely_left_s;
 use crate::spec::{Locks, WallNs};
 use crate::store::holds::LiveHold;
 use crate::wire::bodies::Hold;
@@ -110,8 +110,9 @@ impl Asks<'_> {
 }
 
 /// When each of the live runs of `queue`, in its order, can expect to start at `now` under the
-/// slots `s`, if every run takes its typical time: `None` where nothing says when a slot, or its
-/// lock, comes free. A dead one has none.
+/// slots `s`, if those ahead of it take their typical times and the runs that go on end as
+/// [`likely_left_s`] says: `None` where nothing says when a slot, or its lock, comes free. A dead
+/// one has none.
 pub fn waits<'a>(
     s: Slots,
     live: &[LiveHold],
@@ -123,7 +124,7 @@ pub fn waits<'a>(
     // When each run that takes a slot ends, in seconds from now, `None` when nothing says.
     let mut ends: Vec<Option<u64>> = bodies()
         .filter(|b| b.is_none_or(heavy))
-        .map(|b| b.and_then(|b| known(b.typical_s, left_s(b, now))))
+        .map(|b| b.and_then(|b| known(b.typical_s, likely_left_s(b, now))))
         .collect();
     let slots = usize::try_from(s.heavy).unwrap_or(usize::MAX);
     let wait = |t: Asks<'_>| {
@@ -133,7 +134,9 @@ pub fn waits<'a>(
         let mut start = Some(0);
         for b in bodies().flatten().filter(|b| !b.child_exited) {
             if t.locks.shared(&b.locks).is_some() {
-                start = start.zip(known(b.typical_s, left_s(b, now))).map(max);
+                start = start
+                    .zip(known(b.typical_s, likely_left_s(b, now)))
+                    .map(max);
             }
         }
         if !t.light {

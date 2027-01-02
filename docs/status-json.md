@@ -232,8 +232,10 @@ signal, and refuses (exit 75) when it cannot read it.
 | `light` | bool | the run will take no slot, and waits for no one but a quiet job and its locks |
 | `locks` | array of string | the locks it asks for, in the order of their names |
 
-Under the slots rule `expected_wait_s` is when the ticket can expect to start if every run, those
-ahead of it included, takes its typical time; null where one of them has none, and for a dead ticket.
+Under the slots rule `expected_wait_s` is when the ticket can expect to start if those ahead of it take
+their typical times; null where one of them has none, and for a dead ticket. A run that goes on counts
+for its `left_s`, but for at least half as long as it has run already: one with `left_s` 0 has outlived
+its typical time, and does not end the next moment.
 
 Under the memory rule `expected_wait_s` is the head's expected wait `W` of the passing rule, the rule by which a waiter
 with a typical run time may start ahead of the head when it is expected to end within `W`

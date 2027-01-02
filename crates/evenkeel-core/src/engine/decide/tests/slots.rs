@@ -267,10 +267,11 @@ fn admits_all_or_nothing_under_the_slots_rule() {
     }
 }
 
-/// When each ticket can expect to start: the runs end after their typical time, each slot goes to
-/// the next heavy ticket, a light one needs none, one that asks for a held lock waits for that run
-/// too, and past a run that nothing is known of nobody can tell. Mutations: free the slot that ends
-/// last first; forget the slots the tickets ahead take.
+/// When each ticket can expect to start: the runs end after their typical time, or go on for half as
+/// long as they have run once they outlive it, each slot goes to the next heavy ticket, a light one
+/// needs none, one that asks for a held lock waits for that run too, and past a run that nothing is
+/// known of nobody can tell. Mutations: free the slot that ends last first; forget the slots the
+/// tickets ahead take; take a run that has outlived its time for ended, its slot and its lock free.
 #[test]
 fn when_each_waiting_run_can_expect_to_start() {
     let known = |typical, ran| holding(1, typical, ran);
@@ -298,21 +299,29 @@ fn when_each_waiting_run_can_expect_to_start() {
         secs(&[known(9, 1)], &[t(1, 5), t(2, 5)]),
         [Some(0), Some(5)]
     );
+    let late = [known(60, 300), known(60, 200)];
+    assert_eq!(secs(&late, &[t(1, 20), t(2, 5)]), [Some(100), Some(120)]);
     let unknown = [holding(1, 0, 0), holding(1, 0, 0)];
     assert_eq!(secs(&unknown, &[t(1, 5)]), [None]);
     let phone = hold(|b| {
         (b.locks, b.typical_s, b.light) = (locks("phone"), 30, true);
         b.start_ns = NOW;
     });
-    let waits_for = with(1, |t| t.locks = locks("phone"));
+    let waits_for = || with(1, |t| t.locks = locks("phone"));
     let dead = with(2, |t| t.position = 0);
-    assert_eq!(secs(&[phone], &[waits_for, dead]), [Some(30), None]);
+    assert_eq!(secs(&[phone], &[waits_for(), dead]), [Some(30), None]);
+    let late = hold(|b| {
+        (b.locks, b.typical_s, b.light) = (locks("phone"), 30, true);
+        b.start_ns = WallNs(NOW.0 - 90 * S);
+    });
+    assert_eq!(secs(&[late], &[waits_for()]), [Some(45)]);
 }
 
 /// A run that is only asked about stands behind the whole queue: a heavy one waits for the slots
 /// the queue leaves, a light one for its lock alone, and a quiet window lets nobody say. Under the
-/// memory rule it starts at once where it fits and nobody waits. Mutations: put it before the queue;
-/// forget its locks.
+/// memory rule it starts at once where it fits and nobody waits. Under neither does it start at once
+/// where the runs that go on have outlived their typical times. Mutations: put it before the queue;
+/// forget its locks; take such runs for ended, under one rule or the other.
 #[test]
 fn when_a_run_that_is_only_asked_about_would_start() {
     let known = |typical, ran| holding(1, typical, ran);
@@ -327,6 +336,8 @@ fn when_a_run_that_is_only_asked_about_would_start() {
     let full = slots(TWO, vec![queued], vec![known(140, 40), known(60, 20)]);
     assert_eq!(secs(&full, &heavy), Some(90));
     assert_eq!(secs(&full, &light), Some(0));
+    let late = slots(TWO, vec![], vec![known(60, 300), known(60, 200)]);
+    assert_eq!(secs(&late, &heavy), Some(100));
     let phone = hold(|b| {
         (b.locks, b.typical_s, b.light) = (locks("phone"), 30, true);
         b.start_ns = NOW;
@@ -338,5 +349,7 @@ fn when_a_run_that_is_only_asked_about_would_start() {
     assert_eq!(secs(&held, &light), None);
     let memory = |tickets| snap(capped(512), tickets, vec![], 0);
     assert_eq!(secs(&memory(vec![]), &heavy), Some(0));
+    let late = snap(capped(512), vec![], vec![holding(1000, 60, 300)], 0);
+    assert_eq!(secs(&late, &heavy), Some(150));
     assert_eq!(secs(&memory(vec![ticket(1, 1, 0)]), &heavy), None);
 }

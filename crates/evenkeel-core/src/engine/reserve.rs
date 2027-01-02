@@ -42,13 +42,28 @@ pub fn room(headroom: Mib, reserve_cfg: Mib, holds: &[LiveHold], now: WallNs, to
     )
 }
 
+/// How long `b` has run at `now`, in whole seconds; below 0 when its start is ahead of `now`, from a
+/// clock that stepped back.
+fn ran_s(b: &Hold, now: WallNs) -> i128 {
+    (i128::from(now.0) - i128::from(b.start_ns.0)) / 1_000_000_000
+}
+
 /// What remains at `now` of the typical run time of `b`, in whole seconds: never below 0, and
-/// not capped at the typical time (a start ahead of `now`, from a clock that stepped back,
-/// leaves more).
+/// not capped at the typical time (a start ahead of `now` leaves more).
 pub(crate) fn left_s(b: &Hold, now: WallNs) -> u64 {
-    let ran_s = (i128::from(now.0) - i128::from(b.start_ns.0)) / 1_000_000_000;
-    let left = i128::from(b.typical_s) - ran_s;
+    let left = i128::from(b.typical_s) - ran_s(b, now);
     u64::try_from(left.max(0)).unwrap_or(u64::MAX)
+}
+
+/// How much longer `b` is likely to run at `now`, in whole seconds, for whoever waits for it: what
+/// remains of its typical run time, but at least half as long as it has run already, and at least 1
+/// while it runs. A run that outlives its typical time does not end the next moment: of 417 such
+/// runs of one machine, looked at every 30 s, half went on for 0.49 of the time they had run or
+/// longer, whether they were a little over it or at three times it. Admission never reads it: the
+/// rules of section 10.3 go by [`left_s`].
+pub(crate) fn likely_left_s(b: &Hold, now: WallNs) -> u64 {
+    let ran = u64::try_from(ran_s(b, now).max(0)).unwrap_or(u64::MAX);
+    left_s(b, now).max(ran.div_ceil(2)).max(1)
 }
 
 /// The expected wait of a head that needs `need` in `room`: 0 with no live hold (the idle rule);
@@ -56,13 +71,15 @@ pub(crate) fn left_s(b: &Hold, now: WallNs) -> u64 {
 /// larger of what it reserves and its footprint, until the room covers `need`, and the time left
 /// to the last one counted. `None` when they never cover it: a hold without a typical run time,
 /// a torn one among them, is never expected to end; at least `calm`, the calm a restart head still
-/// needs (0 for any other head). The caller has the headroom known.
-pub fn expected_wait(
+/// needs (0 for any other head). `left` says how long a hold goes on: [`left_s`] where a rule is
+/// judged, [`likely_left_s`] where somebody is told. The caller has the headroom known.
+pub(crate) fn expected_wait(
     holds: &[LiveHold],
     need: Mib,
     room: i64,
     now: WallNs,
     calm: Duration,
+    left: impl Fn(&Hold, WallNs) -> u64,
 ) -> Option<Duration> {
     if holds.is_empty() {
         return Some(Duration::ZERO);
@@ -70,7 +87,7 @@ pub fn expected_wait(
     let mut ending: Vec<(u64, Mib)> = holds
         .iter()
         .filter_map(|h| h.body.as_ref().filter(|b| b.typical_s > 0))
-        .map(|b| (left_s(b, now), reserved(b, now).max(b.footprint)))
+        .map(|b| (left(b, now), reserved(b, now).max(b.footprint)))
         .collect();
     ending.sort_by_key(|&(left, _)| left);
     let (need, mut room, mut w) = (i128::from(need.0), i128::from(room), 0);
@@ -260,18 +277,24 @@ pub(crate) mod tests {
 
     // A hold's time left is its typical run time less what it has run, never below 0 and not
     // capped at the typical time: a start in the future (a clock that stepped back) leaves more
-    // than it. Mutation: capping at typical_s reddens "start ahead of now".
+    // than it. Whoever waits is told of half the time it has run when that is more, and never that
+    // it ends now. Mutations: capping at typical_s reddens "start ahead of now"; telling what is
+    // left alone reddens the three rows from "late" on; no least second reddens "just begun".
     #[test]
     fn hold_left_s() {
         let now = 10_000 * S;
-        for (row, start, want) in [
-            ("mid run", now - 100 * S, 500),
-            ("outlived", now - 900 * S, 0),
-            ("start ahead of now", now + 50 * S, 650),
+        for (row, typical, start, left, likely) in [
+            ("mid run", 600, now - 100 * S, 500, 500),
+            ("late", 600, now - 500 * S, 100, 250),
+            ("just outlived", 600, now - 600 * S, 0, 300),
+            ("long outlived", 600, now - 901 * S, 0, 451),
+            ("just begun", 0, now, 0, 1),
+            ("start ahead of now", 600, now + 50 * S, 650, 650),
         ] {
-            let h = hold(|b| (b.typical_s, b.start_ns) = (600, WallNs(start)));
-            let got = left_s(h.body.as_ref().unwrap(), WallNs(now));
-            assert_eq!(got, want, "{row}");
+            let h = hold(|b| (b.typical_s, b.start_ns) = (typical, WallNs(start)));
+            let b = h.body.as_ref().unwrap();
+            let got = (left_s(b, WallNs(now)), likely_left_s(b, WallNs(now)));
+            assert_eq!(got, (left, likely), "{row}");
         }
     }
 
@@ -286,7 +309,7 @@ pub(crate) mod tests {
             (b.sampled_ns, b.start_ns, b.typical_s) =
                 (WallNs(now - 7 * S), WallNs(now - 10 * S), 60);
         });
-        let w = expected_wait(&[h], Mib(3500), 0, WallNs(now), Duration::ZERO);
+        let w = expected_wait(&[h], Mib(3500), 0, WallNs(now), Duration::ZERO, left_s);
         assert_eq!(w, Some(Duration::from_secs(50)));
     }
 
@@ -346,7 +369,7 @@ pub(crate) mod tests {
             ("torn hold never ends", 500, vec![torn()], 0, None),
         ];
         for (row, n, holds, room, want) in rows {
-            let got = expected_wait(&holds, Mib(n), room, WallNs(now), Duration::ZERO);
+            let got = expected_wait(&holds, Mib(n), room, WallNs(now), Duration::ZERO, left_s);
             assert_eq!(got, want.map(Duration::from_secs), "{row}");
         }
     }

@@ -90,7 +90,12 @@ impl Scratch {
 
     /// Runs the job `label` as often as makes its next run light.
     fn short(&self, label: &str) {
-        for _ in 0..5 {
+        self.past(label, 5);
+    }
+
+    /// Runs the job `label` so many `times`, each time for a moment.
+    fn past(&self, label: &str, times: u32) {
+        for _ in 0..times {
             let run = self.job(label, &[]);
             self.started(label);
             std::thread::sleep(Duration::from_millis(50));
@@ -145,6 +150,47 @@ fn a_third_heavy_run_waits_for_a_slot() {
     s.started("c");
     assert_eq!((b.finish(), c.finish()), (0, 0));
     assert!(!c.stderr().contains("peaked at"), "{}", c.stderr());
+}
+
+/// A run that outlives its usual time does not end the next moment: who asks meanwhile is not told that
+/// a command would start at once, nor the one that waits that it does. Mutation: take such a run for
+/// ended.
+#[test]
+fn a_run_that_takes_longer_than_usual_is_not_taken_for_ended() {
+    let s = scratch("late", "slots = 1");
+    s.past("a", 2);
+    let a = s.job("a", &[]);
+    s.started("a");
+    std::thread::sleep(Duration::from_millis(2100));
+    let asked = |more: &[&str]| {
+        let mut cmd = s.command();
+        cmd.arg("estimate")
+            .args(more)
+            .args(["--label", "b", "--", "true"]);
+        String::from_utf8(cmd.current_dir(&s.0).output().unwrap().stdout).unwrap()
+    };
+    let said = asked(&[]);
+    assert!(
+        said.contains("in about 1 min: 1 of 1 slot is taken"),
+        "{said}"
+    );
+    let doc: Value = serde_json::from_str(&asked(&["--json"])).unwrap();
+    assert!(doc["starts_in_s"].as_u64() >= Some(1), "{doc}");
+    let b = s.job("b", &[]);
+    until("the ticket", || s.waiting() == 1);
+    let doc = s.status().1;
+    let hold = &doc["holds"][0];
+    assert_eq!(
+        (&hold["typical_s"], &hold["left_s"]),
+        (&1.into(), &0.into())
+    );
+    assert!(
+        doc["tickets"][0]["expected_wait_s"].as_u64() >= Some(1),
+        "{doc}"
+    );
+    assert_eq!(a.finish(), 0);
+    s.started("b");
+    assert_eq!(b.finish(), 0);
 }
 
 /// A light run, one of a command whose last runs were all short, takes no slot and waits for no one:

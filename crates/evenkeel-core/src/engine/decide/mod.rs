@@ -16,7 +16,7 @@ use crate::config::Rule;
 use crate::engine::confirm::Confirm;
 use crate::engine::gate::Gate;
 use crate::engine::report::{Snapshot, TicketView, WaitReason};
-use crate::engine::reserve::expected_wait;
+use crate::engine::reserve::{expected_wait, left_s};
 use crate::spec::{HostNs, MonoNs, Request, TicketId, WallNs};
 
 use history::key;
@@ -338,7 +338,7 @@ fn passes(
         return (None, None);
     };
     let calm = me.calm_left * u32::from(head.restart);
-    let w = expected_wait(&snap.live, head.need, room, snap.now.wall, calm);
+    let w = expected_wait(&snap.live, head.need, room, snap.now.wall, calm, left_s);
     let (w, calm) = (w.map(|w| w.as_secs()), calm.as_secs());
     let pass = match w {
         Some(w) if typical <= w => Some(How::Duration),

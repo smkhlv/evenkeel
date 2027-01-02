@@ -1347,9 +1347,11 @@ second memory reading, the oversized request (section 12.2) and the container re
 the memory rule's alone. The need reserves what it reserves in every reader's eyes; only step 6 looks at
 it here.
 
-The **expected wait** of a ticket under this rule: each heavy hold ends when its typical run time is
-over, each slot goes to the next heavy ticket in order, which keeps it for its own `typical_s`, a light
-one needs none, and one that asks for a held lock starts no sooner than that hold is expected to end.
+The **expected wait** of a ticket under this rule: each heavy hold goes on for what is left of its typical
+run time, but for at least half as long as it has run already, since one that outlives that time does not
+end the next moment; each slot goes to the next heavy ticket in order, which keeps it for its own
+`typical_s`, a light one needs none, and one that asks for a held lock starts no sooner than that hold is
+expected to end.
 Past a hold or a ticket without a typical run time, nobody can tell. It informs the waiting client and
 `status`; no admission reads it.
 

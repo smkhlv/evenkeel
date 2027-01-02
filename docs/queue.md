@@ -84,6 +84,9 @@ does not decide who goes first among heavy commands. Replayed on one Mac's histo
 bring their results 19 to 38 % sooner, but an order by the model's forecasts brought them between 1 % sooner and 5 %
 later. The model tells short from long well, and long from longer badly.
 
+A command that takes longer than foretold does not end the next moment. On one Mac, half of those went on for at least
+half as long as they had already run, so whoever waits is never told less than that.
+
 **Calling a long command light is the costly mistake**, so a light command has to pass three tests:
 
 - It is expected to take under 30 seconds.

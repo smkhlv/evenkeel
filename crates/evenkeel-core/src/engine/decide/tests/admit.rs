@@ -225,6 +225,19 @@ fn a_waiter_passes_at_exactly_the_heads_wait() {
     );
 }
 
+// A hold that has outlived its typical run time counts in the head's wait as ending now, whatever
+// those who wait are told of it: A is 300 s into its typical 100, so C of 10 s does not pass B.
+// Mutation: judge the rule by `likely_left_s`, which gives A 150 s more, and C passes.
+#[test]
+fn nobody_passes_by_duration_while_the_head_waits_for_a_late_run() {
+    let tickets = vec![ticket(1, 2048, 1), ticket(2, 256, 1)];
+    let s = snap(capped(2048), tickets, vec![holding(1024, 100, 300)], 0);
+    assert_eq!(
+        step(&s, &mut observer(2, 256, 10), History::default()).0,
+        Decision::Wait(WaitReason::BehindHead, Some(Duration::ZERO))
+    );
+}
+
 // A job that ends frees the larger of its need and its footprint: B (2816 of 1536) needs only A,
 // at its footprint of 3072, to end in 80 s, so C of 300 s waits and C of 60 s passes. Mutation:
 // count A's need alone, so the wait is E's 580 s, and C of 300 s passes.

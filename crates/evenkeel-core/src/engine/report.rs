@@ -16,7 +16,7 @@ use crate::config::{self, Config, Machine, Mode, Rule};
 use crate::engine::Engine;
 use crate::engine::decide::{Clock, slots};
 use crate::engine::gate::{GateReason, calm_left, host_now};
-use crate::engine::reserve::{expected_wait, left_s, reserve, room};
+use crate::engine::reserve::{expected_wait, left_s, likely_left_s, reserve, room};
 use crate::errors::{Op, StateError};
 use crate::memsample::Sampler;
 use crate::spec::{
@@ -77,8 +77,9 @@ impl Snapshot {
         }
     }
 
-    /// When a run that asked `req` now could expect to start, were every run to take its typical
-    /// time and the queue to decide: `None` when nothing says.
+    /// When a run that asked `req` now could expect to start, were the queue to decide, the runs in
+    /// it to take their typical times and those that go on to end as [`likely_left_s`] says: `None`
+    /// when nothing says.
     pub fn starts_in(&self, req: &Request) -> Option<Duration> {
         if self.holds.iter().any(|h| h.quiet) {
             return None;
@@ -87,7 +88,8 @@ impl Snapshot {
             let room = self.mem.as_ref()?.room?;
             let ahead = self.tickets.iter().any(|t| t.position != 0);
             let calm = Duration::ZERO;
-            let wait = expected_wait(&self.live, req.need, room, self.now.wall, calm);
+            let now = self.now.wall;
+            let wait = expected_wait(&self.live, req.need, room, now, calm, likely_left_s);
             return wait.filter(|_| !ahead);
         };
         let last = slots::Asks {
@@ -555,7 +557,7 @@ impl Engine {
                 return Some(Duration::ZERO);
             }
             let calm = calm_left(&watch, now.wall) * u32::from(t.restart);
-            expected_wait(&live, t.need, room?, now.wall, calm)
+            expected_wait(&live, t.need, room?, now.wall, calm, left_s)
         };
         let mut position = 0;
         let tickets = queue.into_iter().map(|q| {
@@ -900,6 +902,38 @@ mod tests {
         assert_eq!((snap.tickets[0].order_key, snap.live.len()), (5, 3));
         assert!(snap.tickets[1..].iter().all(|t| t.expected_wait.is_none()));
         assert!(!snap.section.held && snap.section.recorded.is_some_and(|a| a.pid == own));
+    }
+
+    /// Under the memory rule the head's expected wait is the `W` that says who may pass it, and not what
+    /// is told of a run that has outlived its typical time: nothing is left of one 300 s into its
+    /// typical 100. Mutation: take it from `likely_left_s`, and it is 150 s.
+    #[test]
+    fn the_heads_wait_is_that_of_the_passing_rule() {
+        let s = Scratch::new();
+        let Ok(e) = Engine::with_paths(paths_in(&s)) else {
+            panic!("the engine did not open");
+        };
+        let _ = paths_in(&s); // the directory is there now, and gets the memory rule
+        let (st, now) = (e.store(), e.store().now_ns());
+        let total = crate::config::machine().ok().unwrap().total;
+        let late = body(|b| {
+            b.pid = Pid::new(i64::from(std::process::id())).unwrap();
+            // It frees far more than the head lacks, however little memory this machine has free.
+            b.footprint = Mib(4 * total.0);
+            (b.typical_s, b.start_ns) = (100, WallNs(now.0 - 300 * S));
+        });
+        let sec = entered(st.enter(WAIT));
+        let _hold = ok(sec.publish_hold(&late));
+        drop(sec);
+        let _head = ok(st.publish_ticket(&crate::store::publish::tests::ticket(total.0), 10));
+        let clock = || Clock {
+            wall: st.now_ns(),
+            mono: crate::spec::MonoNs(0),
+            host: HostNs(0),
+        };
+        let snap = ok(e.snapshot(Some(&mut Sampler::new()), clock));
+        assert!(matches!(snap.rule, Rule::Memory));
+        assert_eq!(snap.tickets[0].expected_wait, Some(Duration::ZERO));
     }
 
     /// The budget lists no queue, decodes no ticket and lists no process table, beside two live
